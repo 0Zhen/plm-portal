@@ -37,6 +37,7 @@ function leave() {
 function enter(code) {
   state.unsub.forEach((u) => u());
   state.rejoinTried = false;
+  state.playersLoaded = false;
   state.code = code;
   saveLocal('room', code);
   history.replaceState(null, '', `${location.search}#PRJ-${code}`);
@@ -52,6 +53,7 @@ function enter(code) {
     }),
     store.watchPlayers(code, (ps) => {
       state.players = ps.sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+      state.playersLoaded = true;
       render(); hostAutomation(); autoRejoin(code);
     }),
     store.watchSecret(code, state.uid, (s) => { state.secret = s; render(); }),
@@ -95,6 +97,27 @@ async function autoRejoin(code) {
   if (!name) return;
   state.rejoinTried = true;
   try { await joinRoom(code, state.room, name); } catch (e) { console.error('rejoin', e); }
+}
+
+// 邀請連結：打開就進到這個專案（第一次來的人會被請求輸入名字）
+const inviteUrl = () => `${location.origin}${location.pathname}${location.search}#PRJ-${state.code}`;
+async function copyInvite() {
+  const url = inviteUrl();
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('已複製邀請連結，貼給要加入的人即可');
+  } catch {
+    prompt('請複製這個連結：', url); // 部分瀏覽器不允許直接寫剪貼簿
+  }
+}
+
+// 點連結進來、還不是成員的人：輸入名字後加入
+async function joinFromLink(name) {
+  const n = name.trim().slice(0, 20);
+  if (!n) return toast('請輸入名字');
+  saveLocal('name', n);
+  state.rejoinTried = true;
+  await joinRoom(state.code, state.room, n);
 }
 
 // ---------------- 主持人動作 ----------------
@@ -458,6 +481,7 @@ function renderProject() {
   if (host && r.status === 'lobby' && state.players.some(isBot)) actions.push(['rmbot', '移除機器人']);
   if (host && r.status === 'describe') actions.push(['startvote', `送出 ${ecn(r.round)} 簽核`]);
   if (host && r.status === 'end') actions.push(['reset', '重新開立專案']);
+  actions.push(['invite', '複製邀請連結']);
   actions.push(['leave', '關閉專案']);
   const menu = `<span class="actmenu"><button class="btn sm" id="actbtn">動作 ▾</button>
     <span class="menu" id="menu" hidden>${actions.map(([id, t, dis]) => `<button data-act="${id}" ${dis ? 'disabled' : ''}>${t}</button>`).join('')}</span></span>`;
@@ -469,8 +493,14 @@ function renderProject() {
   html += '<div class="sublinks"><a href="#sec-members">成員</a> | <a href="#sec-tasks">變更流程任務</a> | <a href="#sec-log">路由/處理記錄</a></div>';
 
   // 通知列
+  if (!me && state.playersLoaded) {
+    html += `<div class="notice warn joinbar">您尚未加入此專案。
+      <input id="joinName" maxlength="20" placeholder="輸入您的名字" autocomplete="off" value="${esc(loadLocal('name'))}">
+      <button class="btn" id="joinBtn">加入專案</button>
+      <span class="muted">${r.status === 'lobby' ? '' : '專案審查中，加入後列為候補，下一局參加。'}</span></div>`;
+  }
   if (r.status === 'lobby') {
-    html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 ${MIN_PLAYERS} 位）。${host ? '成員到齊後，請從「動作」選單發布 ECN。' : '請等候管理員發布 ECN。'}</div>`;
+    html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 ${MIN_PLAYERS} 位）。${host ? '成員到齊後，請從「動作」選單發布 ECN。' : '請等候管理員發布 ECN。'}${host ? `<br>邀請連結：<a id="invitelink">${esc(inviteUrl())}</a>　<button class="btn xs" id="copyinvite">複製</button>` : ''}</div>`;
     if (host) {
       const n = state.players.length, maxK = Math.max(1, Math.floor((n - 1) / 2)), k = Math.min(r.undercoverCount || 1, maxK);
       const cat = r.category || 'all';
@@ -615,6 +645,16 @@ function renderProject() {
       if (who && confirm(`確定要把「${who.name}」移出專案嗎？`)) guard(() => hostRemovePlayer(who.uid));
     };
   });
+  const joinBtn = $('#joinBtn');
+  if (joinBtn) {
+    const go = () => guard(() => joinFromLink($('#joinName').value));
+    joinBtn.onclick = go;
+    $('#joinName').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) go(); };
+  }
+  const ci = $('#copyinvite');
+  if (ci) ci.onclick = () => copyInvite();
+  const il = $('#invitelink');
+  if (il) il.onclick = () => copyInvite();
   const voteSel = $('#vote');
   if (voteSel) voteSel.onchange = () => { if (voteSel.value) guard(() => castVote(voteSel.value)); };
   const kSel = $('#k');
@@ -633,7 +673,7 @@ function renderProject() {
     if (el && el.id !== 'note') { el.focus(); try { el.setSelectionRange(refocus.pos, refocus.pos); } catch { /* select 沒有游標 */ } }
   }
   $('#actbtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
-  const acts = { deal: hostDeal, startvote: hostStartVote, reset: hostReset, addbot: hostAddBot, rmbot: hostRemoveBot, leave: async () => leave() };
+  const acts = { invite: copyInvite, deal: hostDeal, startvote: hostStartVote, reset: hostReset, addbot: hostAddBot, rmbot: hostRemoveBot, leave: async () => leave() };
   document.querySelectorAll('[data-act]').forEach((b) => {
     b.onclick = () => { $('#menu').hidden = true; guard(acts[b.dataset.act]); };
   });
