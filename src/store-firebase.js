@@ -8,7 +8,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
-  getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot, collection, addDoc, query, orderBy, limitToLast,
+  getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, addDoc, query, orderBy, limitToLast,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 
@@ -42,6 +42,7 @@ export function watchRoom(code, cb) {
 export async function setPlayer(code, uid, data) {
   await setDoc(doc(db, 'rooms', code, 'players', uid), data, { merge: true });
 }
+export async function deletePlayer(code, uid) { await deleteDoc(doc(db, 'rooms', code, 'players', uid)); }
 export async function getPlayer(code, uid) {
   const s = await getDoc(doc(db, 'rooms', code, 'players', uid));
   return s.exists() ? s.data() : null;

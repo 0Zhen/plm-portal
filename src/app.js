@@ -3,6 +3,7 @@
 import { firebaseConfig } from './firebase-config.js';
 import { deal, tally, winner, newRoomCode, defaultUndercoverCount, MIN_PLAYERS } from './game.js';
 import { CATEGORIES, WORD_PAIRS, pairKey } from './words.js';
+import { HINTS, GENERIC_HINTS } from './hints.js';
 
 // 網址加 ?demo=1 可強制使用本機示範模式（測試用，不碰正式資料庫）
 const forceDemo = new URLSearchParams(location.search).has('demo');
@@ -153,7 +154,8 @@ async function hostDeal() {
   }
   const d = deal(uids, k, pairs);
   used.add(pairKey([d.civilian, d.undercover]));
-  await store.setHostData(state.code, { ...d, used: [...used] });
+  state.hostData = { ...d, used: [...used] };
+  await store.setHostData(state.code, state.hostData);
   if (cat === 'custom') { state.customA = ''; state.customB = ''; }
   for (const uid of uids) {
     await store.setSecret(state.code, uid, { word: d.roles[uid] === 'undercover' ? d.undercover : d.civilian });
@@ -180,13 +182,18 @@ async function hostAutomation() {
   if (!isHost() || !r) return;
   if (r.status === 'describe') {
     const tag = `${r.gameId}-${r.round}`;
-    if (alivePlayers().length && !currentSpeaker(r) && state.autoVoted !== tag) {
+    const sp = currentSpeaker(r);
+    if (sp && isBot(sp)) scheduleBot(`${tag}-${sp.uid}-note`, () => botNote(sp.uid));
+    if (alivePlayers().length && !sp && state.autoVoted !== tag) {
       state.autoVoted = tag;
       await hostStartVote();
     }
     return;
   }
   if (r.status !== 'vote') return;
+  for (const b of alivePlayers().filter((p) => isBot(p) && p.voteRound !== r.voteId)) {
+    scheduleBot(`${r.gameId}-v${r.voteId}-${b.uid}`, () => botVote(b.uid));
+  }
   const alive = alivePlayers();
   const voted = alive.filter((p) => p.voteRound === r.voteId && p.vote);
   if (voted.length < alive.length || state.tallying === r.voteId) return;
@@ -195,9 +202,10 @@ async function hostAutomation() {
   const votes = Object.fromEntries(voted.map((p) => [p.uid, p.vote]));
   const res = tally(votes, alive.map((p) => p.uid));
   if (!res.out) {
+    const none = res.tie.length === 0; // 全部棄權
     await store.updateRoom(state.code, {
-      status: 'describe', round: r.round + 1, lastOut: null, tie: res.tie.map(nameOf), roundStartedAt: Date.now(), roundStarts: { ...(r.roundStarts || {}), [r.round + 1]: Date.now() },
-      log: logLine(`${ecn(r.round)} 平票（${res.tie.map(nameOf).join('、')}），無成員停用`),
+      status: 'describe', round: r.round + 1, lastOut: null, tie: res.tie.map(nameOf), noVote: none, roundStartedAt: Date.now(), roundStarts: { ...(r.roundStarts || {}), [r.round + 1]: Date.now() },
+      log: logLine(none ? `${ecn(r.round)} 無有效駁回票（全部棄權），無成員停用` : `${ecn(r.round)} 平票（${res.tie.map(nameOf).join('、')}），無成員停用`),
     });
     return;
   }
@@ -217,10 +225,97 @@ async function hostAutomation() {
     });
   } else {
     await store.updateRoom(state.code, {
-      status: 'describe', round: r.round + 1, lastOut: { uid: res.out, name: outName }, tie: [], roundStartedAt: Date.now(), roundStarts: { ...(r.roundStarts || {}), [r.round + 1]: Date.now() },
+      status: 'describe', round: r.round + 1, lastOut: { uid: res.out, name: outName }, tie: [], noVote: false, roundStartedAt: Date.now(), roundStarts: { ...(r.roundStarts || {}), [r.round + 1]: Date.now() },
       log: logLine(`${ecn(r.round)} 駁回 ${outName}（${res.counts[res.out]} 票），帳號已停用`),
     });
   }
+}
+
+// ---------------- 機器人（不用 AI）----------------
+// 由主持人的瀏覽器代為操作：輪到它就挑一句預寫的提示，投票時駁回描述跟自己的詞最不像的人。
+const BOT_NAMES = ['自動審查員 A', '自動審查員 B', '自動審查員 C', '自動審查員 D'];
+const MAX_BOTS = 4;
+const isBot = (p) => p.uid.startsWith('bot-');
+
+async function hostAddBot() {
+  const bots = state.players.filter(isBot);
+  if (bots.length >= MAX_BOTS) return toast(`最多 ${MAX_BOTS} 個機器人`);
+  const name = BOT_NAMES.find((n) => !bots.some((b) => b.name === n)) || `自動審查員 ${bots.length + 1}`;
+  const uid = 'bot-' + Math.random().toString(36).slice(2, 10);
+  await store.setPlayer(state.code, uid, { name, joinedAt: Date.now(), alive: true, pending: false, vote: null, voteRound: 0, bot: true });
+}
+async function hostRemoveBot() {
+  const bots = state.players.filter(isBot);
+  if (bots.length) await store.deletePlayer(state.code, bots[bots.length - 1].uid);
+}
+
+async function ensureHostData() {
+  if (!state.hostData || state.hostData.gameId !== state.room.gameId) {
+    const hd = await store.getHostData(state.code);
+    if (hd) state.hostData = { ...hd, gameId: state.room.gameId };
+  }
+  return state.hostData;
+}
+const botWord = (uid) => {
+  const hd = state.hostData;
+  if (!hd || !hd.roles[uid]) return '';
+  return hd.roles[uid] === 'undercover' ? hd.undercover : hd.civilian;
+};
+
+// 同一件事只排一次；2～4 秒後才動作，看起來像真人在打字
+function scheduleBot(tag, fn) {
+  state.botTimers = state.botTimers || {};
+  if (state.botTimers[tag]) return;
+  state.botTimers[tag] = setTimeout(() => guardBot(fn), 2000 + Math.random() * 2000);
+}
+async function guardBot(fn) {
+  try { await fn(); } catch (e) { console.error('bot', e); }
+}
+
+async function botNote(uid) {
+  const r = state.room;
+  if (!isHost() || !r || r.status !== 'describe') return;
+  const sp = currentSpeaker(r);
+  if (!sp || sp.uid !== uid) return;
+  await ensureHostData();
+  const word = botWord(uid);
+  const mine = state.players.find((p) => p.uid === uid) || {};
+  const said = new Set(Object.values(mine.notes || {}));
+  const others = new Set(state.players.flatMap((p) => Object.values(p.notes || {})));
+  const pool = (HINTS[word] || GENERIC_HINTS).filter((h) => !said.has(h) && !others.has(h));
+  const fallback = GENERIC_HINTS.filter((h) => !said.has(h));
+  const text = (pool[0] || fallback[Math.floor(Math.random() * fallback.length)] || '同上').slice(0, 100);
+  await store.setPlayer(state.code, uid, { notes: { ...(mine.notes || {}), [noteKey(r, r.round)]: text }, notedAt: Date.now() });
+}
+
+// 兩段文字有多少共同的字（粗略的相似度）
+function overlap(a, b) {
+  const set = new Set([...b]);
+  let n = 0;
+  for (const ch of new Set([...a])) if (set.has(ch)) n++;
+  return n / Math.max(1, new Set([...a]).size);
+}
+
+async function botVote(uid) {
+  const r = state.room;
+  if (!isHost() || !r || r.status !== 'vote') return;
+  const me = state.players.find((p) => p.uid === uid);
+  if (!me || me.alive === false || me.voteRound === r.voteId) return;
+  await ensureHostData();
+  const word = botWord(uid);
+  const ref = word + (HINTS[word] || []).join('');
+  const cands = alivePlayers().filter((p) => p.uid !== uid);
+  if (!cands.length) return;
+  const prefix = `g${r.gameId || 0}r`;
+  const score = (p) => overlap(Object.entries(p.notes || {}).filter(([k]) => k.startsWith(prefix)).map(([, v]) => v).join(''), ref);
+  let target;
+  if (Math.random() < 0.2) target = cands[Math.floor(Math.random() * cands.length)];
+  else {
+    const scored = cands.map((p) => ({ p, s: score(p) + Math.random() * 0.05 }));
+    scored.sort((a, b) => a.s - b.s);
+    target = scored[0].p;
+  }
+  await store.setPlayer(state.code, uid, { vote: target.uid, voteRound: r.voteId, votedAt: Date.now() });
 }
 
 async function hostReset() {
@@ -334,6 +429,8 @@ function renderProject() {
   // 標題列：主持人的「動作」選單
   const actions = [];
   if (host && r.status === 'lobby') actions.push(['deal', `發布 ${ecn(1)}`, state.players.length < MIN_PLAYERS]);
+  if (host && r.status === 'lobby') actions.push(['addbot', '新增機器人', state.players.filter(isBot).length >= MAX_BOTS]);
+  if (host && r.status === 'lobby' && state.players.some(isBot)) actions.push(['rmbot', '移除機器人']);
   if (host && r.status === 'describe') actions.push(['startvote', `送出 ${ecn(r.round)} 簽核`]);
   if (host && r.status === 'end') actions.push(['reset', '重新開立專案']);
   actions.push(['leave', '關閉專案']);
@@ -371,6 +468,7 @@ function renderProject() {
     let msg = `${ecn(r.round)} 設計審查中：${sp ? (sp.uid === state.uid ? '<b>輪到您</b>在「變更流程任務」的註解欄填寫零件說明（不要直接寫出名稱）。' : `等待 <b>${esc(sp.name)}</b> 填寫註解。`) : '全部註解已提交。'}`;
     if (r.lastOut) msg = `${ecn(r.round - 1)} 簽核結果：<b>${esc(r.lastOut.name)}</b> 已停用。` + msg;
     if (r.tie && r.tie.length) msg = `${ecn(r.round - 1)} 平票（${r.tie.map(esc).join('、')}），無成員停用。` + msg;
+    if (r.noVote) msg = `${ecn(r.round - 1)} 全部棄權，無成員停用。` + msg;
     if (host) msg += '<span class="muted">（全部提交後自動送出簽核；口頭進行時可從「動作」選單手動送出）</span>';
     html += `<div class="notice">${msg}</div>`;
   }
@@ -393,7 +491,7 @@ function renderProject() {
   const memberRows = state.players.map((p) => {
     const alive = p.alive !== false, mine = p.uid === state.uid;
     return `<tr class="${alive ? '' : 'off'}"><td class="cb"><input type="checkbox" tabindex="-1"></td><td class="ic">${ICON.user}</td>
-      <td class="tree2">${esc(p.name)}${p.uid === r.host ? '（管理員）' : ''}</td>
+      <td class="tree2">${esc(p.name)}${p.uid === r.host ? '（管理員）' : ''}${isBot(p) ? '（系統帳號）' : ''}</td>
       <td>${alive ? '啟用' : p.pending ? '候補（下一局）' : '已停用'}</td>
       <td>${mine ? secretCell : ''}</td><td class="muted">${mine ? '本人' : ''}</td></tr>`;
   }).join('');
@@ -433,7 +531,7 @@ function renderProject() {
       if (cur && r.status === 'vote' && alive) {
         if (mine) {
           const curVote = me.voteRound === r.voteId ? me.vote : '';
-          vote = `<select id="vote"><option value="">— 選擇駁回對象 —</option>${alivePlayers().filter((q) => q.uid !== state.uid)
+          vote = `<select id="vote"><option value="">— 選擇駁回對象 —</option><option value="abstain" ${curVote === 'abstain' ? 'selected' : ''}>棄權（Abstain）</option>${alivePlayers().filter((q) => q.uid !== state.uid)
             .map((q) => `<option value="${esc(q.uid)}" ${q.uid === curVote ? 'selected' : ''}>Reject ${esc(q.name)}</option>`).join('')}</select>`;
         } else vote = voted ? 'Submitted' : '';
       }
@@ -497,7 +595,7 @@ function renderProject() {
     if (el && el.id !== 'note') { el.focus(); try { el.setSelectionRange(refocus.pos, refocus.pos); } catch { /* select 沒有游標 */ } }
   }
   $('#actbtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
-  const acts = { deal: hostDeal, startvote: hostStartVote, reset: hostReset, leave: async () => leave() };
+  const acts = { deal: hostDeal, startvote: hostStartVote, reset: hostReset, addbot: hostAddBot, rmbot: hostRemoveBot, leave: async () => leave() };
   document.querySelectorAll('[data-act]').forEach((b) => {
     b.onclick = () => { $('#menu').hidden = true; guard(acts[b.dataset.act]); };
   });

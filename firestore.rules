@@ -26,12 +26,21 @@ service cloud.firestore {
               || (request.resource.data.alive == false && request.resource.data.pending == true))
           && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'alive', 'pending', 'vote', 'voteRound', 'votedAt'])
           && request.resource.data.name is string && request.resource.data.name.size() <= 20;
+        // 機器人：只有主持人能在開局前新增（id 以 bot- 開頭）
+        allow create: if isHost(code) && uid.matches('bot-[a-z0-9]+')
+          && roomData(code).status == 'lobby'
+          && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'alive', 'pending', 'vote', 'voteRound', 'bot'])
+          && request.resource.data.name is string && request.resource.data.name.size() <= 20;
         // 本人：改名字、投票；主持人：改存活與清票
         allow update: if signedIn() && (
           (request.auth.uid == uid && onlyKeys(['name', 'vote', 'voteRound', 'votedAt', 'notes', 'notedAt'])
             && (!('name' in request.resource.data) || request.resource.data.name.size() <= 20))
-          || (isHost(code) && onlyKeys(['alive', 'pending', 'vote', 'voteRound'])));
-        allow delete: if false;
+          || (isHost(code) && onlyKeys(['alive', 'pending', 'vote', 'voteRound']))
+          // 主持人代替機器人寫描述與投票
+          || (isHost(code) && uid.matches('bot-[a-z0-9]+')
+              && onlyKeys(['alive', 'pending', 'vote', 'voteRound', 'votedAt', 'notes', 'notedAt'])));
+        // 只有機器人可以被（主持人）刪除
+        allow delete: if isHost(code) && uid.matches('bot-[a-z0-9]+');
       }
 
       // 每個人的詞：只有本人與主持人看得到，只有主持人能寫

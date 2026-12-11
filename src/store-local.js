@@ -36,6 +36,10 @@ export function watchRoom(code, cb) { return listen((p) => p === `rooms/${code}`
 export async function setPlayer(code, uid, data) {
   write(`rooms/${code}/players/${uid}`, { ...read(`rooms/${code}/players/${uid}`), ...data });
 }
+export async function deletePlayer(code, uid) {
+  localStorage.removeItem(P + `rooms/${code}/players/${uid}`);
+  for (const l of listeners) l(`rooms/${code}/players/${uid}`);
+}
 export async function getPlayer(code, uid) { return read(`rooms/${code}/players/${uid}`); }
 export function watchPlayers(code, cb) {
   const pre = `rooms/${code}/players/`;
