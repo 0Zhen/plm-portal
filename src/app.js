@@ -332,6 +332,12 @@ async function botVote(uid) {
   await store.setPlayer(state.code, uid, { vote: target.uid, voteRound: r.voteId, votedAt: Date.now() });
 }
 
+// 開局前移除成員（例如同一個人用不同瀏覽器開，出現重複）
+async function hostRemovePlayer(uid) {
+  if (!isHost() || state.room.status !== 'lobby' || uid === state.room.host) return;
+  await store.deletePlayer(state.code, uid);
+}
+
 async function hostReset() {
   for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false, vote: null, voteRound: 0 });
   await store.updateRoom(state.code, {
@@ -507,7 +513,7 @@ function renderProject() {
     return `<tr class="${alive ? '' : 'off'}"><td class="cb"><input type="checkbox" tabindex="-1"></td><td class="ic">${ICON.user}</td>
       <td class="tree2">${esc(p.name)}${p.uid === r.host ? '（管理員）' : ''}${isBot(p) ? '（系統帳號）' : ''}</td>
       <td>${alive ? '啟用' : p.pending ? '候補（下一局）' : '已停用'}</td>
-      <td>${mine ? secretCell : ''}</td><td class="muted">${mine ? '本人' : ''}</td></tr>`;
+      <td>${mine ? secretCell : ''}</td><td class="muted">${mine ? '本人' : (host && r.status === 'lobby' && p.uid !== r.host ? `<button class="btn xs" data-remove="${esc(p.uid)}">移除</button>` : '')}</td></tr>`;
   }).join('');
   html += `<div id="sec-members">` + section('成員', '<select class="mini"><option>依角色顯示成員</option></select>', state.players.length + 1,
     `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th><th class="ic"></th>
@@ -593,6 +599,12 @@ function renderProject() {
     noteEl.oninput = () => { state.noteDraft = noteEl.value; };
     if (hadNoteFocus || !('ontouchstart' in window)) { noteEl.focus(); noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length); }
   } else state.noteDraft = '';
+  document.querySelectorAll('[data-remove]').forEach((b) => {
+    b.onclick = () => {
+      const who = state.players.find((p) => p.uid === b.dataset.remove);
+      if (who && confirm(`確定要把「${who.name}」移出專案嗎？`)) guard(() => hostRemovePlayer(who.uid));
+    };
+  });
   const voteSel = $('#vote');
   if (voteSel) voteSel.onchange = () => { if (voteSel.value) guard(() => castVote(voteSel.value)); };
   const kSel = $('#k');

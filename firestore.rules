@@ -39,8 +39,10 @@ service cloud.firestore {
           // 主持人代替機器人寫描述與投票
           || (isHost(code) && uid.matches('bot-[a-z0-9]+')
               && onlyKeys(['alive', 'pending', 'vote', 'voteRound', 'votedAt', 'notes', 'notedAt'])));
-        // 只有機器人可以被（主持人）刪除
-        allow delete: if isHost(code) && uid.matches('bot-[a-z0-9]+');
+        // 主持人可以刪除機器人；開局前也可以移除其他成員（不能移除自己）
+        allow delete: if isHost(code)
+          && (uid.matches('bot-[a-z0-9]+')
+              || (roomData(code).status == 'lobby' && uid != request.auth.uid));
       }
 
       // 每個人的詞：只有本人與主持人看得到，只有主持人能寫
