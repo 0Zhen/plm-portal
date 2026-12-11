@@ -27,7 +27,7 @@ service cloud.firestore {
           && request.resource.data.name is string && request.resource.data.name.size() <= 20;
         // 本人：改名字、投票；主持人：改存活與清票
         allow update: if signedIn() && (
-          (request.auth.uid == uid && onlyKeys(['name', 'vote', 'voteRound', 'votedAt'])
+          (request.auth.uid == uid && onlyKeys(['name', 'vote', 'voteRound', 'votedAt', 'notes', 'notedAt'])
             && (!('name' in request.resource.data) || request.resource.data.name.size() <= 20))
           || (isHost(code) && onlyKeys(['alive', 'vote', 'voteRound'])));
         allow delete: if false;

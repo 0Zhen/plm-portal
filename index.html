@@ -35,6 +35,11 @@
     background: linear-gradient(#ececec, #d9d9d9); border-bottom: 1px solid #bdbdbd; color: var(--link); }
   .crumbbar .home { width: 14px; height: 14px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1.5L1 8h2v6h4v-4h2v4h4V8h2z' fill='%23d48a1a'/%3E%3C/svg%3E") center/contain no-repeat; }
   #crumb span + span::before { content: " > "; color: #555; }
+  #crumb { white-space: nowrap; }
+  .ticker { flex: 1; min-width: 0; overflow: hidden; margin-left: 24px; color: #8a3b00; white-space: nowrap; }
+  #ticker { display: inline-block; padding-left: 100%; animation: ticker 30s linear infinite; }
+  @keyframes ticker { to { transform: translateX(-100%); } }
+  @media (prefers-reduced-motion: reduce) { #ticker { animation: none; padding-left: 0; } }
 
   .layout { display: grid; grid-template-columns: 34px 1fr; min-height: calc(100vh - 69px); }
   .strip { background: var(--strip); color: #ddd; writing-mode: vertical-rl; text-align: center; padding-top: 10px; font-size: 12px; letter-spacing: .1em; }
@@ -76,6 +81,10 @@
   .grid td { padding: 3px 6px; border-bottom: 1px solid var(--line2); height: 24px; }
   .grid tbody tr:nth-child(even) td { background: #fafafa; }
   .grid tr.off td { color: #999; }
+  .grid tr.grp td { background: #f3f3f3 !important; }
+  .grid tr.turn td { background: #fff6cc !important; }
+  .grid td.note { white-space: normal; min-width: 14em; max-width: 26em; }
+  .grid td.note input { height: 20px; width: 16em; max-width: 60vw; border: 1px solid #999; padding: 0 4px; font-size: 12px; background: #fffbe6; }
   .grid td.link { color: var(--link); }
   .grid .cb { width: 22px; padding: 0 4px; text-align: center; }
   .grid .cb input { margin: 0; width: 12px; height: 12px; }
@@ -135,7 +144,7 @@
     <input placeholder="搜尋 . . ." aria-label="搜尋">
   </div>
 </header>
-<div class="crumbbar"><span class="home"></span><span id="crumb"></span></div>
+<div class="crumbbar"><span class="home"></span><span id="crumb"></span><div class="ticker" aria-live="off"><span id="ticker"></span></div></div>
 <div class="layout">
   <aside class="strip"><i></i>導覽器</aside>
   <main class="content"><div id="main">載入中…</div></main>

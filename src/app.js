@@ -87,6 +87,25 @@ function logLine(text) {
   return log;
 }
 
+// 每局每輪一個註解鍵；新局換 gameId，不用清舊資料
+const noteKey = (r, k) => `g${r.gameId || 0}r${k}`;
+// 第 k 輪的發言順序：活著的人依加入順序，每輪換一個人先說
+function speakOrder(r, k) {
+  const alive = alivePlayers();
+  if (!alive.length) return [];
+  const s0 = (k - 1) % alive.length;
+  return alive.slice(s0).concat(alive.slice(0, s0));
+}
+function currentSpeaker(r) {
+  return speakOrder(r, r.round).find((p) => !(p.notes || {})[noteKey(r, r.round)]) || null;
+}
+async function submitNote(text) {
+  const r = state.room, me = state.players.find((p) => p.uid === state.uid);
+  const t = text.trim().slice(0, 60);
+  if (!t) return toast('請輸入註解');
+  await store.setPlayer(state.code, state.uid, { notes: { ...(me.notes || {}), [noteKey(r, r.round)]: t }, notedAt: Date.now() });
+}
+
 async function hostDeal() {
   const uids = state.players.map((p) => p.uid);
   if (uids.length < MIN_PLAYERS) return toast(`至少要 ${MIN_PLAYERS} 位成員才能發布`);
@@ -99,6 +118,7 @@ async function hostDeal() {
   }
   await store.updateRoom(state.code, {
     status: 'describe', round: 1, voteId: 0, lastOut: null, tie: [], result: null, roundStartedAt: Date.now(),
+    gameId: (state.room.gameId || 0) + 1, roundStarts: { 1: Date.now() },
     log: logLine(`${ecn(1)} 已發布，${uids.length} 位成員進行設計審查`),
   });
 }
@@ -114,7 +134,16 @@ async function hostStartVote() {
 // 主持人的瀏覽器負責：全部人都簽核後自動計票、判定勝負
 async function hostAutomation() {
   const r = state.room;
-  if (!isHost() || !r || r.status !== 'vote') return;
+  if (!isHost() || !r) return;
+  if (r.status === 'describe') {
+    const tag = `${r.gameId}-${r.round}`;
+    if (alivePlayers().length && !currentSpeaker(r) && state.autoVoted !== tag) {
+      state.autoVoted = tag;
+      await hostStartVote();
+    }
+    return;
+  }
+  if (r.status !== 'vote') return;
   const alive = alivePlayers();
   const voted = alive.filter((p) => p.voteRound === r.voteId && p.vote);
   if (voted.length < alive.length || state.tallying === r.voteId) return;
@@ -124,7 +153,7 @@ async function hostAutomation() {
   const res = tally(votes, alive.map((p) => p.uid));
   if (!res.out) {
     await store.updateRoom(state.code, {
-      status: 'describe', round: r.round + 1, lastOut: null, tie: res.tie.map(nameOf), roundStartedAt: Date.now(),
+      status: 'describe', round: r.round + 1, lastOut: null, tie: res.tie.map(nameOf), roundStartedAt: Date.now(), roundStarts: { ...(r.roundStarts || {}), [r.round + 1]: Date.now() },
       log: logLine(`${ecn(r.round)} 平票（${res.tie.map(nameOf).join('、')}），無成員停用`),
     });
     return;
@@ -145,7 +174,7 @@ async function hostAutomation() {
     });
   } else {
     await store.updateRoom(state.code, {
-      status: 'describe', round: r.round + 1, lastOut: { uid: res.out, name: outName }, tie: [], roundStartedAt: Date.now(),
+      status: 'describe', round: r.round + 1, lastOut: { uid: res.out, name: outName }, tie: [], roundStartedAt: Date.now(), roundStarts: { ...(r.roundStarts || {}), [r.round + 1]: Date.now() },
       log: logLine(`${ecn(r.round)} 駁回 ${outName}（${res.counts[res.out]} 票），帳號已停用`),
     });
   }
@@ -174,6 +203,7 @@ function toast(msg) {
 
 function render() {
   $('#mode-badge').hidden = store.mode !== 'local';
+  renderTicker();
   if (!state.code) return renderHome();
   if (!state.room) { $('#main').innerHTML = '<div class="card">載入中…</div>'; return; }
   renderProject();
@@ -279,10 +309,11 @@ function renderProject() {
     }
   }
   if (r.status === 'describe') {
-    let msg = `${ecn(r.round)} 設計審查中：請依序口頭說明您負責的零件，但不要直接說出名稱。`;
+    const sp = currentSpeaker(r);
+    let msg = `${ecn(r.round)} 設計審查中：${sp ? (sp.uid === state.uid ? '<b>輪到您</b>在「變更流程任務」的註解欄填寫零件說明（不要直接寫出名稱）。' : `等待 <b>${esc(sp.name)}</b> 填寫註解。`) : '全部註解已提交。'}`;
     if (r.lastOut) msg = `${ecn(r.round - 1)} 簽核結果：<b>${esc(r.lastOut.name)}</b> 已停用。` + msg;
     if (r.tie && r.tie.length) msg = `${ecn(r.round - 1)} 平票（${r.tie.map(esc).join('、')}），無成員停用。` + msg;
-    if (host) msg += '說明完畢後，從「動作」選單送出簽核。';
+    if (host) msg += '<span class="muted">（全部提交後自動送出簽核；口頭進行時可從「動作」選單手動送出）</span>';
     html += `<div class="notice">${msg}</div>`;
   }
   if (voting) {
@@ -315,31 +346,55 @@ function renderProject() {
       ${memberRows}</tbody></table></div>
       <div class="sel-count">（ 已選取 0 個物件 ）</div>`) + '</div>';
 
-  // 變更流程任務：每位成員一列簽核任務
-  const flow = `ECNForm_Workflow_PRJ-${esc(state.code)}_${r.round ? ecn(r.round) : 'DRAFT'}`;
-  const taskRows = r.status === 'lobby' ? '' : state.players.map((p) => {
-    const alive = p.alive !== false, mine = p.uid === state.uid;
-    const done = alive && p.voteRound === r.voteId && p.vote && (voting || r.status !== 'describe');
-    let vote = '';
-    if (voting && mine && alive) {
-      const cur = me.voteRound === r.voteId ? me.vote : '';
-      vote = `<select id="vote"><option value="">— 選擇駁回對象 —</option>${alivePlayers().filter((q) => q.uid !== state.uid)
-        .map((q) => `<option value="${esc(q.uid)}" ${q.uid === cur ? 'selected' : ''}>Reject ${esc(q.name)}</option>`).join('')}</select>`;
-    } else if (voting && alive) vote = done ? 'Submitted' : '';
-    const status = !alive ? '已終止' : r.status === 'end' ? '已完成' : voting ? (done ? '已完成' : '執行中') : '執行中';
-    return `<tr class="${alive ? '' : 'off'}"><td class="cb"><input type="checkbox" tabindex="-1"></td>
-      <td class="tree2">${ICON.task}Review</td><td>${done ? '✔' : ''}</td><td>${esc(p.name)}</td>
-      <td class="link">${flow}</td><td>${status}</td><td>${vote}</td>
-      <td>${voting ? 'false' : 'false'}</td><td>${fmtTime(r.roundStartedAt)}</td><td>${done ? fmtTime(p.votedAt) : ''}</td></tr>`;
-  }).join('');
-  html += `<div id="sec-tasks">` + section('變更流程任務', '<select class="mini"><option>全部</option></select>',
-    r.status === 'lobby' ? 0 : state.players.length + 1,
+  // 變更流程任務：每一輪一張 ECN，底下每位成員一列（註解＝描述，投票＝駁回）
+  const speaker = r.status === 'describe' ? currentSpeaker(r) : null;
+  const myNoteDone = me && (me.notes || {})[noteKey(r, r.round)];
+  let taskBody = '', taskCount = 0;
+  if (r.status === 'lobby') taskBody = '<tr><td></td><td colspan="10" class="muted">尚未發布變更單</td></tr>';
+  for (let k = r.round; k >= 1 && r.status !== 'lobby'; k--) {
+    const cur = k === r.round;
+    const flow = `ECNForm_Workflow_PRJ-${esc(state.code)}_${ecn(k)}`;
+    const people = cur ? speakOrder(r, k).concat(state.players.filter((p) => p.alive === false))
+      : state.players.filter((p) => (p.notes || {})[noteKey(r, k)]);
+    taskCount += people.length + 1;
+    taskBody += `<tr class="grp"><td class="cb"><input type="checkbox" tabindex="-1"></td>
+      <td class="tree1">⊟ ${ICON.doc}PRJ-${esc(state.code)}, Normal ECN - ${ecn(k)}</td><td></td><td></td><td></td><td></td><td></td><td></td><td>false</td>
+      <td>${fmtTime((r.roundStarts || {})[k])}</td><td></td></tr>`;
+    people.forEach((p, idx) => {
+      const alive = p.alive !== false, mine = p.uid === state.uid;
+      const note = (p.notes || {})[noteKey(r, k)];
+      const isTurn = cur && speaker && speaker.uid === p.uid;
+      const voted = cur && alive && p.voteRound === r.voteId && p.vote && r.status !== 'describe';
+      let noteCell = note ? esc(note) : '';
+      if (!note && isTurn) {
+        noteCell = mine
+          ? `<input id="note" maxlength="60" placeholder="輪到您：輸入零件說明（勿寫出名稱）" autocomplete="off"><button class="btn xs" id="sendnote">送出</button>`
+          : '<span class="muted">撰寫中…</span>';
+      } else if (!note && cur && alive && r.status === 'describe') noteCell = '<span class="muted">等待中</span>';
+      let vote = '';
+      if (cur && r.status === 'vote' && alive) {
+        if (mine) {
+          const curVote = me.voteRound === r.voteId ? me.vote : '';
+          vote = `<select id="vote"><option value="">— 選擇駁回對象 —</option>${alivePlayers().filter((q) => q.uid !== state.uid)
+            .map((q) => `<option value="${esc(q.uid)}" ${q.uid === curVote ? 'selected' : ''}>Reject ${esc(q.name)}</option>`).join('')}</select>`;
+        } else vote = voted ? 'Submitted' : '';
+      }
+      let status = '執行中';
+      if (!alive && (cur || !note)) status = '已終止';
+      else if (!cur || r.status === 'end') status = '已完成';
+      else if (r.status === 'describe') status = note ? '已完成' : isTurn ? '執行中' : '待處理';
+      else if (r.status === 'vote') status = voted ? '已完成' : '執行中';
+      const check = (cur && r.status === 'vote') ? (voted ? '✔' : '') : (note ? '✔' : '');
+      taskBody += `<tr class="${alive || !cur ? '' : 'off'} ${isTurn ? 'turn' : ''}"><td class="cb"><input type="checkbox" tabindex="-1"></td>
+        <td class="tree2">${ICON.task}Review${cur && r.status === 'describe' ? ` #${idx + 1}` : ''}</td><td>${check}</td><td>${esc(p.name)}</td>
+        <td class="link">${flow}</td><td>${status}</td><td>${vote}</td><td class="note">${noteCell}</td><td>false</td>
+        <td>${fmtTime((r.roundStarts || {})[k])}</td><td>${cur ? fmtTime(r.status === 'describe' ? (note ? p.notedAt : null) : (voted ? p.votedAt : null)) : ''}</td></tr>`;
+    });
+  }
+  html += `<div id="sec-tasks">` + section('變更流程任務', '<select class="mini"><option>全部</option></select>', taskCount,
     `<div class="grid-wrap"><table class="grid tasks"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th>
-      <th>變更物件/相關任務</th><th></th><th>工作負責人</th><th>流程</th><th>流程狀況</th><th>投票</th><th>逾期</th><th>開始日期</th><th>完成日期</th></tr></thead><tbody>
-      ${r.status === 'lobby' ? '<tr><td></td><td colspan="9" class="muted">尚未發布變更單</td></tr>' : `
-      <tr><td class="cb"><input type="checkbox" tabindex="-1"></td><td class="tree1">⊟ ${ICON.doc}PRJ-${esc(state.code)}, Normal ECN - ${ecn(r.round)}</td>
-        <td></td><td></td><td></td><td></td><td></td><td>false</td><td></td><td></td></tr>${taskRows}`}
-      </tbody></table></div>`) + '</div>';
+      <th>變更物件/相關任務</th><th></th><th>工作負責人</th><th>流程</th><th>流程狀況</th><th>投票</th><th>註解</th><th>逾期</th><th>開始日期</th><th>完成日期</th></tr></thead>
+      <tbody>${taskBody}</tbody></table></div>`) + '</div>';
 
   // 路由/處理記錄
   const log = (r.log || []).slice().reverse().map((l) =>
@@ -353,6 +408,15 @@ function renderProject() {
 
   const peek = $('#peek');
   if (peek) peek.addEventListener('pointerdown', (e) => { e.preventDefault(); state.revealed = true; render(); });
+  const noteEl = $('#note');
+  if (noteEl) {
+    const send = () => guard(() => submitNote(noteEl.value));
+    $('#sendnote').onclick = send;
+    noteEl.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) send(); };
+    if (state.noteDraft) noteEl.value = state.noteDraft;
+    noteEl.oninput = () => { state.noteDraft = noteEl.value; };
+    if (!('ontouchstart' in window)) noteEl.focus();
+  } else state.noteDraft = '';
   const voteSel = $('#vote');
   if (voteSel) voteSel.onchange = () => { if (voteSel.value) guard(() => castVote(voteSel.value)); };
   const kSel = $('#k');
@@ -362,6 +426,27 @@ function renderProject() {
   document.querySelectorAll('[data-act]').forEach((b) => {
     b.onclick = () => { $('#menu').hidden = true; guard(acts[b.dataset.act]); };
   });
+}
+
+// 跑馬燈：最近的稽核紀錄＋最近提交的註解
+function renderTicker() {
+  const el = $('#ticker');
+  if (!el) return;
+  const r = state.room;
+  let items = [];
+  if (r) {
+    items = (r.log || []).map((l) => ({ t: l.t, text: l.text }));
+    if (r.status !== 'lobby') {
+      for (const p of state.players) {
+        if ((p.notes || {})[noteKey(r, r.round)] && p.notedAt) items.push({ t: p.notedAt, text: `${p.name} 已提交 ${ecn(r.round)} 註解` });
+      }
+    }
+  }
+  items.sort((a, b) => b.t - a.t);
+  const text = items.length
+    ? items.slice(0, 6).map((i) => `【${new Date(i.t).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' })}】${i.text}`).join('　　')
+    : '【系統公告】ECN 簽核流程已改為線上即時簽核，請於期限內完成審查。';
+  if (el.dataset.text !== text) { el.dataset.text = text; el.textContent = text; el.style.animationDuration = `${Math.max(14, text.length * 0.28)}s`; }
 }
 
 function bindLocked() {
