@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>PLM Portal - 我的工作</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f3a5f'/%3E%3Cpath d='M4 4h5a2.5 2.5 0 010 5H6v3H4z' fill='%23fff'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bar: #1f3a5f; --bar-ink: #e8eef6; --nav: #f4f6f9; --line: #d9dee6; --bg: #eef1f5; --card: #fff;
+    --ink: #1d2733; --muted: #6b7686; --accent: #1f6fb2; --accent-ink: #fff;
+    --ok: #2e8b57; --warn: #b7791f; --danger: #c0392b; --info-bg: #eaf3fb; --warn-bg: #fdf6e7; --ok-bg: #ecf7f0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bar: #14263d; --bar-ink: #d7e1ee; --nav: #1a2129; --line: #2d3742; --bg: #12171d; --card: #1a2129;
+      --ink: #dde4ec; --muted: #8d99a8; --accent: #4b97d6; --info-bg: #17283a; --warn-bg: #2e2617; --ok-bg: #16291f;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 13px/1.5 "Segoe UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+
+  .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 14px; height: 44px;
+    padding: 0 16px; padding-top: env(safe-area-inset-top); background: var(--bar); color: var(--bar-ink); }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
+  .brand .logo { width: 22px; height: 22px; border-radius: 4px; background: #fff; color: var(--bar);
+    display: grid; place-items: center; font-weight: 800; font-size: 13px; }
+  .brand small { font-weight: 400; opacity: .7; }
+  .search { flex: 1; max-width: 420px; }
+  .search input { width: 100%; height: 28px; border-radius: 4px; border: 0; padding: 0 10px;
+    background: rgba(255,255,255,.14); color: var(--bar-ink); }
+  .search input::placeholder { color: rgba(232,238,246,.6); }
+  .top-right { margin-left: auto; display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+  .avatar { width: 26px; height: 26px; border-radius: 50%; background: #3b6ea5; display: grid; place-items: center; font-size: 12px; }
+  #mode-badge { background: #b7791f; color: #fff; border-radius: 3px; padding: 1px 6px; font-size: 11px; }
+
+  .layout { display: grid; grid-template-columns: 200px 1fr; min-height: calc(100vh - 44px); }
+  nav.side { background: var(--nav); border-right: 1px solid var(--line); padding: 10px 0; }
+  nav.side .grp { padding: 10px 16px 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  nav.side a { display: block; padding: 6px 16px; color: var(--ink); text-decoration: none; border-left: 3px solid transparent; cursor: pointer; }
+  nav.side a:hover { background: rgba(31,111,178,.08); }
+  nav.side a.active { border-left-color: var(--accent); background: rgba(31,111,178,.12); font-weight: 600; }
+
+  .content { padding: 12px 20px 40px; min-width: 0; }
+  #crumb { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  #crumb span + span::before { content: "›"; margin: 0 6px; }
+  .page-title { font-size: 18px; font-weight: 600; margin: 0; }
+  .title-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .title-row #leave { margin-left: auto; }
+  h1.page-title + .grid2 { margin-top: 10px; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 12px 14px; margin-bottom: 12px; min-width: 0; }
+  .card h2 { font-size: 13px; font-weight: 600; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+
+  .field { display: grid; grid-template-columns: 7em 1fr; align-items: center; gap: 8px; margin: 8px 0; }
+  .field.inline { display: inline-grid; grid-template-columns: auto auto; margin: 0; }
+  .field input, .field select { height: 30px; border: 1px solid var(--line); border-radius: 3px; padding: 0 8px; background: var(--card); min-width: 0; }
+  .field input:focus, .field select:focus { outline: 2px solid rgba(31,111,178,.35); border-color: var(--accent); }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  .row.wrap { flex-wrap: wrap; }
+
+  .btn { height: 30px; padding: 0 14px; border: 1px solid var(--line); background: var(--card); border-radius: 3px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .btn.ghost { background: transparent; }
+  .btn.sm { height: 24px; padding: 0 10px; font-size: 12px; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+
+  .tbl-wrap { overflow-x: auto; }
+  .tbl { width: 100%; border-collapse: collapse; }
+  .tbl th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; background: var(--nav); }
+  .tbl th, .tbl td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .tbl tr.disabled td { color: var(--muted); text-decoration: line-through; }
+  .tbl tr.disabled td:last-child, .tbl tr.disabled td:nth-child(3) { text-decoration: none; }
+  .kv { width: 100%; border-collapse: collapse; }
+  .kv th { text-align: left; font-weight: 400; color: var(--muted); width: 8.5em; padding: 6px 0; vertical-align: middle; }
+  .kv td { padding: 6px 0; }
+  .right { text-align: right; } .nowrap { white-space: nowrap; } .mono { font-family: Consolas, "SF Mono", Menlo, monospace; }
+  .muted { color: var(--muted); } .small { font-size: 12px; font-weight: 400; }
+  .tag { display: inline-block; font-size: 11px; padding: 0 5px; border-radius: 3px; background: var(--info-bg); color: var(--accent); margin-left: 4px; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+  .dot.ok { background: var(--ok); } .dot.off { background: var(--muted); }
+  .status { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); }
+  .status.s-describe { color: var(--accent); border-color: var(--accent); }
+  .status.s-vote { color: var(--warn); border-color: var(--warn); }
+  .status.s-end { color: var(--ok); border-color: var(--ok); }
+  .secret { display: inline-block; min-width: 6em; font-weight: 600; letter-spacing: .05em; margin-right: 8px; }
+  .secret.show { color: var(--danger); letter-spacing: normal; }
+  #peek { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .notice { border: 1px solid var(--line); border-left: 4px solid var(--muted); background: var(--card); padding: 8px 12px; margin-bottom: 12px; border-radius: 3px; }
+  .notice.info { border-left-color: var(--accent); background: var(--info-bg); }
+  .notice.warn { border-left-color: var(--warn); background: var(--warn-bg); }
+  .notice.ok { border-left-color: var(--ok); background: var(--ok-bg); }
+  ol.steps { margin: 0; padding-left: 1.4em; } ol.steps li { margin: 4px 0; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #2b3542; color: #fff;
+    padding: 8px 16px; border-radius: 4px; z-index: 20; box-shadow: 0 4px 12px rgba(0,0,0,.2); max-width: calc(100vw - 32px); }
+
+  @media (max-width: 760px) {
+    .layout { grid-template-columns: 1fr; }
+    nav.side, .search, .brand small, .top-right .who { display: none; }
+    .content { padding: 10px 16px 40px; }
+    .grid2 { grid-template-columns: 1fr; gap: 0; }
+    .field { grid-template-columns: 6em 1fr; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">P</span>PLM Portal <small>研發中心</small></div>
+  <div class="search"><input placeholder="搜尋料號、文件、變更單…" aria-label="搜尋"></div>
+  <div class="top-right">
+    <span id="mode-badge" hidden title="未設定 Firebase：資料只存在這台電腦，可用多個分頁測試">本機示範模式</span>
+    <span class="who">工程部</span>
+    <span class="avatar">◐</span>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side">
+    <div class="grp">工作區</div>
+    <a class="active">我的工作</a>
+    <a data-locked>待辦簽核</a>
+    <a data-locked>最近開啟</a>
+    <div class="grp">資料管理</div>
+    <a data-locked>專案</a>
+    <a data-locked>零件</a>
+    <a data-locked>BOM 結構</a>
+    <a data-locked>文件</a>
+    <div class="grp">流程</div>
+    <a data-locked>變更管理 (ECN)</a>
+    <a data-locked>報表</a>
+  </nav>
+  <main class="content">
+    <div id="crumb"></div>
+    <div id="main"><div class="card">載入中…</div></div>
+  </main>
+</div>
+<div id="toast" hidden></div>
+<script type="module">
+  document.querySelectorAll('[data-locked]').forEach((a) => a.addEventListener('click', () => {
+    const t = document.getElementById('toast');
+    t.textContent = '您沒有此模組的存取權限，請洽系統管理員。'; t.hidden = false;
+    setTimeout(() => { t.hidden = true; }, 2200);
+  }));
+</script>
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>

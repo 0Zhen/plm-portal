@@ -1,0 +1,48 @@
+rules_version = '2';
+// 部署：Firebase 主控台 → Firestore Database → 規則，整份貼上後發布。
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function roomData(code) { return get(/databases/$(database)/documents/rooms/$(code)).data; }
+    function isHost(code) { return signedIn() && roomData(code).host == request.auth.uid; }
+    function onlyKeys(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    match /rooms/{code} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.host == request.auth.uid
+        && code.size() == 4;
+      // 只有主持人能改房間，而且不能把主持人換掉
+      allow update: if signedIn()
+        && resource.data.host == request.auth.uid
+        && request.resource.data.host == resource.data.host;
+      allow delete: if false;
+
+      match /players/{uid} {
+        allow read: if signedIn();
+        // 只能用自己的身分、在開局前加入
+        allow create: if signedIn() && request.auth.uid == uid
+          && roomData(code).status == 'lobby'
+          && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'alive', 'vote', 'voteRound'])
+          && request.resource.data.name is string && request.resource.data.name.size() <= 20;
+        // 本人：改名字、投票；主持人：改存活與清票
+        allow update: if signedIn() && (
+          (request.auth.uid == uid && onlyKeys(['name', 'vote', 'voteRound'])
+            && (!('name' in request.resource.data) || request.resource.data.name.size() <= 20))
+          || (isHost(code) && onlyKeys(['alive', 'vote', 'voteRound'])));
+        allow delete: if false;
+      }
+
+      // 每個人的詞：只有本人與主持人看得到，只有主持人能寫
+      match /secrets/{uid} {
+        allow read: if signedIn() && (request.auth.uid == uid || isHost(code));
+        allow write: if isHost(code);
+      }
+
+      // 身分與兩個詞：只有主持人
+      match /host/{docId} {
+        allow read, write: if isHost(code);
+      }
+    }
+  }
+}
