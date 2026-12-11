@@ -1,7 +1,7 @@
 // PLM Portal：外觀是 PLM 系統，裡面是「誰是臥底」。
 // 對照：專案料號＝房號、指派零件描述＝你的詞、ECN＝一輪、簽核駁回＝投票、成員停用＝出局。
 import { firebaseConfig } from './firebase-config.js';
-import { deal, tally, winner, newRoomCode, defaultUndercoverCount, MIN_PLAYERS } from './game.js';
+import { deal, tally, winner, newRoomCode, defaultUndercoverCount, MIN_PLAYERS, BLANK_MIN_PLAYERS } from './game.js';
 import { CATEGORIES, WORD_PAIRS, pairKey } from './words.js';
 import { HINTS, GENERIC_HINTS } from './hints.js';
 
@@ -152,13 +152,16 @@ async function hostDeal() {
       toast('這個類別的題目都出過了，重新開始抽題');
     }
   }
-  const d = deal(uids, k, pairs);
+  const d = deal(uids, k, pairs, state.room.blankCount || 0);
   used.add(pairKey([d.civilian, d.undercover]));
   state.hostData = { ...d, used: [...used] };
   await store.setHostData(state.code, state.hostData);
   if (cat === 'custom') { state.customA = ''; state.customB = ''; }
   for (const uid of uids) {
-    await store.setSecret(state.code, uid, { word: d.roles[uid] === 'undercover' ? d.undercover : d.civilian });
+    const role = d.roles[uid];
+    await store.setSecret(state.code, uid, role === 'blank'
+      ? { word: '', blank: true }
+      : { word: role === 'undercover' ? d.undercover : d.civilian });
     await store.setPlayer(state.code, uid, { alive: true, pending: false, vote: null, voteRound: 0 });
   }
   await store.updateRoom(state.code, {
@@ -234,6 +237,7 @@ async function hostAutomationStep() {
       result: {
         winner: w, civilian: hd.civilian, undercover: hd.undercover,
         undercovers: Object.keys(hd.roles).filter((u) => hd.roles[u] === 'undercover').map(nameOf),
+        blanks: Object.keys(hd.roles).filter((u) => hd.roles[u] === 'blank').map(nameOf),
       },
       log: logLine(`${ecn(r.round)} 駁回 ${outName}（${res.counts[res.out]} 票），專案結案`),
     });
@@ -273,6 +277,7 @@ async function ensureHostData() {
 const botWord = (uid) => {
   const hd = state.hostData;
   if (!hd || !hd.roles[uid]) return '';
+  if (hd.roles[uid] === 'blank') return ''; // 白板機器人不知道詞，只能用籠統的描述
   return hd.roles[uid] === 'undercover' ? hd.undercover : hd.civilian;
 };
 
@@ -475,6 +480,9 @@ function renderProject() {
         <label>異常件數量：<select id="k">${Array.from({ length: maxK }, (_, i) =>
           `<option value="${i + 1}" ${i + 1 === k ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
           <span class="muted">（建議 ${defaultUndercoverCount(n)}）</span></label>
+        <label>白板數量：<select id="blank" ${n < BLANK_MIN_PLAYERS ? 'disabled' : ''}>
+          <option value="0">0</option><option value="1" ${n >= BLANK_MIN_PLAYERS && (r.blankCount || 0) > 0 ? 'selected' : ''}>1</option></select>
+          <span class="muted">${n < BLANK_MIN_PLAYERS ? `（${BLANK_MIN_PLAYERS} 人以上才能加）` : ''}</span></label>
         <label>題目類別：<select id="cat">${catOpts}</select></label>
         ${cat === 'custom' ? `<span class="custom">
           <input id="customA" maxlength="20" placeholder="詞 A" autocomplete="off" value="${esc(state.customA || '')}">
@@ -501,12 +509,14 @@ function renderProject() {
     const civWin = r.result.winner === 'civilian';
     html += `<div class="notice ${civWin ? 'ok' : 'warn'}"><b>結案報告：${civWin ? '審查通過（平民勝）' : '異常件流出（臥底勝）'}</b>　
       標準件：<b>${esc(r.result.civilian)}</b>　異常件：<b>${esc(r.result.undercover)}</b>　
-      異常件負責人：<b>${r.result.undercovers.map(esc).join('、')}</b></div>`;
+      異常件負責人：<b>${r.result.undercovers.map(esc).join('、')}</b>${(r.result.blanks || []).length ? `　規格待定（白板）：<b>${r.result.blanks.map(esc).join('、')}</b>` : ''}</div>`;
   }
 
   // 成員（樹狀）
-  const secretCell = r.status === 'lobby' || !word
+  const isBlank = !!(state.secret && state.secret.blank);
+  const secretCell = r.status === 'lobby' || (!word && !isBlank)
     ? '<span class="muted">尚未指派</span>'
+    : isBlank ? '<span class="secret show">（規格待定）</span>'
     : `<span class="secret ${state.revealed ? 'show' : ''}">${state.revealed ? esc(word) : '●●●●●●'}</span><button class="btn xs" id="peek">檢視</button>`;
   const memberRows = state.players.map((p) => {
     const alive = p.alive !== false, mine = p.uid === state.uid;
@@ -609,6 +619,8 @@ function renderProject() {
   if (voteSel) voteSel.onchange = () => { if (voteSel.value) guard(() => castVote(voteSel.value)); };
   const kSel = $('#k');
   if (kSel) kSel.onchange = () => guard(() => store.updateRoom(state.code, { undercoverCount: Number(kSel.value) }));
+  const blankSel = $('#blank');
+  if (blankSel) blankSel.onchange = () => guard(() => store.updateRoom(state.code, { blankCount: Number(blankSel.value) }));
   const catSel = $('#cat');
   if (catSel) catSel.onchange = () => guard(() => store.updateRoom(state.code, { category: catSel.value }));
   for (const id of ['customA', 'customB']) {

@@ -30,17 +30,21 @@ export function defaultUndercoverCount(n) {
 
 export const MIN_PLAYERS = 3;
 
-// 發詞：回傳 { civilian, undercover, roles: { uid: 'civilian' | 'undercover' } }
-export function deal(uids, undercoverCount, pairs = WORD_PAIRS) {
+// 發詞：回傳 { civilian, undercover, roles: { uid: 'civilian' | 'undercover' | 'blank' } }
+// 白板（blank）拿不到詞，跟臥底同一陣營；6 人以上才允許。壞人總數一定少於平民。
+export const BLANK_MIN_PLAYERS = 6;
+export function deal(uids, undercoverCount, pairs = WORD_PAIRS, blankCount = 0) {
   if (uids.length < MIN_PLAYERS) throw new Error(`至少要 ${MIN_PLAYERS} 人`);
-  const k = Math.max(1, Math.min(undercoverCount, Math.floor((uids.length - 1) / 2)));
+  const maxBad = Math.floor((uids.length - 1) / 2);
+  const b = uids.length >= BLANK_MIN_PLAYERS ? Math.max(0, Math.min(blankCount, maxBad - 1)) : 0;
+  const k = Math.max(1, Math.min(undercoverCount, maxBad - b));
   const pair = pairs[randomInt(pairs.length)];
   const flip = randomInt(2) === 1; // 哪個詞給臥底也隨機
   const civilian = flip ? pair[1] : pair[0];
   const undercover = flip ? pair[0] : pair[1];
   const order = shuffle(uids);
   const roles = {};
-  order.forEach((uid, i) => { roles[uid] = i < k ? 'undercover' : 'civilian'; });
+  order.forEach((uid, i) => { roles[uid] = i < k ? 'undercover' : i < k + b ? 'blank' : 'civilian'; });
   return { civilian, undercover, roles };
 }
 
@@ -61,10 +65,10 @@ export function tally(votes, aliveUids) {
   return { out: top[0], counts, tie: [] };
 }
 
-// 勝負：臥底全出局 → 平民勝；臥底人數 ≥ 平民人數 → 臥底勝
+// 勝負：臥底與白板全出局 → 平民勝；臥底＋白板人數 ≥ 平民人數 → 臥底方勝
 export function winner(roles, aliveUids) {
   let u = 0, c = 0;
-  for (const uid of aliveUids) roles[uid] === 'undercover' ? u++ : c++;
+  for (const uid of aliveUids) roles[uid] === 'civilian' ? c++ : u++;
   if (u === 0) return 'civilian';
   if (u >= c) return 'undercover';
   return null;
