@@ -177,7 +177,19 @@ async function hostStartVote() {
 }
 
 // 主持人的瀏覽器負責：全部人都簽核後自動計票、判定勝負
+// 主持人自動化的外層：寫入失敗時清掉記號並提示，下一次資料變動會再試，不會默默卡住
 async function hostAutomation() {
+  try {
+    await hostAutomationStep();
+  } catch (e) {
+    console.error('hostAutomation', e);
+    state.tallying = null;
+    state.autoVoted = null;
+    toast('自動結算失敗，將自動重試：' + (e.code || e.message || e));
+  }
+}
+
+async function hostAutomationStep() {
   const r = state.room;
   if (!isHost() || !r) return;
   if (r.status === 'describe') {
@@ -196,8 +208,10 @@ async function hostAutomation() {
   }
   const alive = alivePlayers();
   const voted = alive.filter((p) => p.voteRound === r.voteId && p.vote);
-  if (voted.length < alive.length || state.tallying === r.voteId) return;
-  state.tallying = r.voteId;
+  // 記號要含局數：voteId 每局從 1 開始，只記 voteId 會讓第二局的第一次簽核被當成「算過了」
+  const tallyTag = `${r.gameId}-${r.voteId}`;
+  if (voted.length < alive.length || state.tallying === tallyTag) return;
+  state.tallying = tallyTag;
 
   const votes = Object.fromEntries(voted.map((p) => [p.uid, p.vote]));
   const res = tally(votes, alive.map((p) => p.uid));
