@@ -3,11 +3,12 @@
 //   rooms/{code}/players/{uid}      玩家（所有人可讀；本人可改名字與投票，主持人可改存活）
 //   rooms/{code}/secrets/{uid}      這個玩家的詞（只有本人與主持人可讀）
 //   rooms/{code}/host/state         身分與兩個詞（只有主持人可讀）
+//   rooms/{code}/chat/{id}          聊天室訊息（所有人可讀，成員可新增，不能改或刪）
 // 權限細節見 firestore.rules。
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, signInAnonymously } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
-  getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot, collection,
+  getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot, collection, addDoc, query, orderBy, limitToLast,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 
@@ -57,4 +58,10 @@ export async function setHostData(code, data) { await setDoc(doc(db, 'rooms', co
 export async function getHostData(code) {
   const s = await getDoc(doc(db, 'rooms', code, 'host', 'state'));
   return s.exists() ? s.data() : null;
+}
+
+export async function sendChat(code, msg) { await addDoc(collection(db, 'rooms', code, 'chat'), msg); }
+export function watchChat(code, cb) {
+  const q = query(collection(db, 'rooms', code, 'chat'), orderBy('t'), limitToLast(100));
+  return onSnapshot(q, (qs) => cb(qs.docs.map((d) => d.data())), (err) => console.error('chat', err));
 }

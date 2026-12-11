@@ -16,8 +16,9 @@ const STATUS_TEXT = { lobby: '草稿', describe: '設計審查中', vote: '簽�
 
 const state = {
   uid: null, code: null, room: null, players: [], secret: null,
-  revealed: false, unsub: [], tallying: null, busy: false,
+  revealed: false, unsub: [], tallying: null, busy: false, chat: [], collapsed: {},
 };
+try { state.collapsed = JSON.parse(loadLocal('collapsed') || '{}'); } catch { /* 忽略 */ }
 
 function saveLocal(k, v) { try { localStorage.setItem('plm:' + k, v); } catch { /* 無痕模式 */ } }
 function loadLocal(k) { try { return localStorage.getItem('plm:' + k) || ''; } catch { return ''; } }
@@ -25,7 +26,7 @@ function loadLocal(k) { try { return localStorage.getItem('plm:' + k) || ''; } c
 // ---------------- 進出房間 ----------------
 function leave() {
   state.unsub.forEach((u) => u());
-  Object.assign(state, { code: null, room: null, players: [], secret: null, unsub: [], revealed: false });
+  Object.assign(state, { code: null, room: null, players: [], secret: null, unsub: [], revealed: false, chat: [] });
   saveLocal('room', '');
   history.replaceState(null, '', location.pathname + location.search);
   render();
@@ -51,6 +52,7 @@ function enter(code) {
       render(); hostAutomation();
     }),
     store.watchSecret(code, state.uid, (s) => { state.secret = s; render(); }),
+    store.watchChat(code, (msgs) => { state.chat = msgs; renderChat(); }),
   ];
 }
 
@@ -101,7 +103,7 @@ function currentSpeaker(r) {
 }
 async function submitNote(text) {
   const r = state.room, me = state.players.find((p) => p.uid === state.uid);
-  const t = text.trim().slice(0, 60);
+  const t = text.trim().slice(0, 100);
   if (!t) return toast('請輸入註解');
   await store.setPlayer(state.code, state.uid, { notes: { ...(me.notes || {}), [noteKey(r, r.round)]: t }, notedAt: Date.now() });
 }
@@ -203,7 +205,7 @@ function toast(msg) {
 
 function render() {
   $('#mode-badge').hidden = store.mode !== 'local';
-  renderTicker();
+  renderChat();
   if (!state.code) return renderHome();
   if (!state.room) { $('#main').innerHTML = '<div class="card">載入中…</div>'; return; }
   renderProject();
@@ -226,9 +228,14 @@ const TOOLBAR = `<div class="toolbar">
   <span class="tb-right"><input class="treefind" placeholder="在樹中尋找" aria-label="在樹中尋找"><span class="tb-help">?</span></span></div>`;
 
 function section(title, extra, count, body) {
+  const closed = !!state.collapsed[title];
   return `<section class="sec">
-    <div class="sec-head"><span class="minus">⊟</span><b>${title}</b>${extra || ''}<span class="count">（ 共 ${count} 個物件 ）</span></div>
-    ${TOOLBAR}${body}</section>`;
+    <div class="sec-head"><button class="minus" data-collapse="${title}" aria-expanded="${!closed}" title="${closed ? '展開' : '收合'}">${closed ? '⊞' : '⊟'}</button><b>${title}</b>${extra || ''}<span class="count">（ 共 ${count} 個物件 ）</span></div>
+    ${closed ? '' : TOOLBAR + body}</section>`;
+}
+function toggleSection(title) {
+  state.collapsed[title] = !state.collapsed[title];
+  saveLocal('collapsed', JSON.stringify(state.collapsed));
 }
 
 function chrome(crumbs, title, tabs) {
@@ -368,7 +375,7 @@ function renderProject() {
       let noteCell = note ? esc(note) : '';
       if (!note && isTurn) {
         noteCell = mine
-          ? `<input id="note" maxlength="60" placeholder="輪到您：輸入零件說明（勿寫出名稱）" autocomplete="off"><button class="btn xs" id="sendnote">送出</button>`
+          ? `<span class="noteedit"><input id="note" maxlength="100" placeholder="輪到您：輸入零件說明（勿寫出名稱）" autocomplete="off"><button class="btn xs" id="sendnote">送出</button></span>`
           : '<span class="muted">撰寫中…</span>';
       } else if (!note && cur && alive && r.status === 'describe') noteCell = '<span class="muted">等待中</span>';
       let vote = '';
@@ -403,8 +410,12 @@ function renderProject() {
     `<div class="grid-wrap"><table class="grid"><thead><tr><th style="width:13em">時間</th><th>內容</th></tr></thead>
       <tbody>${log || '<tr><td colspan="2" class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
 
+  const hadNoteFocus = document.activeElement && document.activeElement.id === 'note';
   $('#main').innerHTML = html;
   bindLocked();
+  document.querySelectorAll('[data-collapse]').forEach((b) => {
+    b.onclick = () => { toggleSection(b.dataset.collapse); render(); };
+  });
 
   const peek = $('#peek');
   if (peek) peek.addEventListener('pointerdown', (e) => { e.preventDefault(); state.revealed = true; render(); });
@@ -415,7 +426,7 @@ function renderProject() {
     noteEl.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) send(); };
     if (state.noteDraft) noteEl.value = state.noteDraft;
     noteEl.oninput = () => { state.noteDraft = noteEl.value; };
-    if (!('ontouchstart' in window)) noteEl.focus();
+    if (hadNoteFocus || !('ontouchstart' in window)) { noteEl.focus(); noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length); }
   } else state.noteDraft = '';
   const voteSel = $('#vote');
   if (voteSel) voteSel.onchange = () => { if (voteSel.value) guard(() => castVote(voteSel.value)); };
@@ -428,26 +439,47 @@ function renderProject() {
   });
 }
 
-// 跑馬燈：最近的稽核紀錄＋最近提交的註解
-function renderTicker() {
-  const el = $('#ticker');
-  if (!el) return;
-  const r = state.room;
-  let items = [];
-  if (r) {
-    items = (r.log || []).map((l) => ({ t: l.t, text: l.text }));
-    if (r.status !== 'lobby') {
-      for (const p of state.players) {
-        if ((p.notes || {})[noteKey(r, r.round)] && p.notedAt) items.push({ t: p.notedAt, text: `${p.name} 已提交 ${ecn(r.round)} 註解` });
-      }
-    }
-  }
-  items.sort((a, b) => b.t - a.t);
-  const text = items.length
-    ? items.slice(0, 6).map((i) => `【${new Date(i.t).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' })}】${i.text}`).join('　　')
-    : '【系統公告】ECN 簽核流程已改為線上即時簽核，請於期限內完成審查。';
-  if (el.dataset.text !== text) { el.dataset.text = text; el.textContent = text; el.style.animationDuration = `${Math.max(14, text.length * 0.28)}s`; }
+// ---------------- 聊天室（討論區） ----------------
+function renderChat() {
+  const box = $('#chat');
+  const show = !!(state.code && state.room);
+  box.hidden = !show;
+  if (!show) return;
+  const closed = !!state.collapsed['討論區'];
+  $('#chat-toggle').textContent = closed ? '⊞' : '⊟';
+  $('#chat-body').hidden = closed;
+  $('#chat-count').textContent = `（ 共 ${state.chat.length} 則留言 ）`;
+  const list = $('#chat-list'), scroller = $('#chat-scroll');
+  const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
+  list.innerHTML = state.chat.length ? state.chat.map((m) => {
+    const d = new Date(m.t), z = (n) => String(n).padStart(2, '0');
+    return `<tr class="${m.uid === state.uid ? 'mine' : ''}"><td class="nowrap muted">${z(d.getHours())}:${z(d.getMinutes())}</td>
+      <td class="nowrap">${esc(m.name)}</td><td class="msg">${esc(m.text)}</td></tr>`;
+  }).join('') : '<tr><td colspan="3" class="muted">尚無留言</td></tr>';
+  if (nearBottom || state.chatJustSent) { scroller.scrollTop = scroller.scrollHeight; state.chatJustSent = false; }
+  const me = state.players.find((p) => p.uid === state.uid);
+  const input = $('#chat-input'), btn = $('#chat-send');
+  input.disabled = btn.disabled = !me;
+  input.placeholder = me ? '輸入留言，按 Enter 發表' : '僅專案成員可發表留言';
 }
+
+async function sendChat() {
+  const input = $('#chat-input');
+  const text = input.value.trim().slice(0, 200);
+  const me = state.players.find((p) => p.uid === state.uid);
+  if (!text || !me) return;
+  input.value = '';
+  state.chatJustSent = true;
+  try {
+    await store.sendChat(state.code, { uid: state.uid, name: me.name, text, t: Date.now() });
+  } catch (e) {
+    input.value = text;
+    toast('留言失敗：' + (e.code || e.message || e));
+  }
+}
+$('#chat-send').onclick = sendChat;
+$('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(); });
+$('#chat-toggle').onclick = () => { toggleSection('討論區'); renderChat(); };
 
 function bindLocked() {
   document.querySelectorAll('#main [data-locked]').forEach((el) => {

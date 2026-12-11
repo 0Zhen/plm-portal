@@ -39,6 +39,19 @@ service cloud.firestore {
         allow write: if isHost(code);
       }
 
+      // 聊天室：專案成員才能發言；不能修改或刪除
+      match /chat/{msgId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'text', 't'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 200
+          && request.resource.data.name is string && request.resource.data.name.size() <= 20
+          && exists(/databases/$(database)/documents/rooms/$(code)/players/$(request.auth.uid));
+        allow update, delete: if false;
+      }
+
       // 身分與兩個詞：只有主持人
       match /host/{docId} {
         allow read, write: if isHost(code);

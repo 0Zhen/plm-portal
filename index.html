@@ -36,10 +36,6 @@
   .crumbbar .home { width: 14px; height: 14px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1.5L1 8h2v6h4v-4h2v4h4V8h2z' fill='%23d48a1a'/%3E%3C/svg%3E") center/contain no-repeat; }
   #crumb span + span::before { content: " > "; color: #555; }
   #crumb { white-space: nowrap; }
-  .ticker { flex: 1; min-width: 0; overflow: hidden; margin-left: 24px; color: #8a3b00; white-space: nowrap; }
-  #ticker { display: inline-block; padding-left: 100%; animation: ticker 30s linear infinite; }
-  @keyframes ticker { to { transform: translateX(-100%); } }
-  @media (prefers-reduced-motion: reduce) { #ticker { animation: none; padding-left: 0; } }
 
   .layout { display: grid; grid-template-columns: 34px 1fr; min-height: calc(100vh - 69px); }
   .strip { background: var(--strip); color: #ddd; writing-mode: vertical-rl; text-align: center; padding-top: 10px; font-size: 12px; letter-spacing: .1em; }
@@ -61,7 +57,14 @@
   .sec { margin: 10px 0 18px; }
   .sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 13px; white-space: nowrap; }
   .sec-head select.mini { min-width: 0; width: 100%; max-width: 180px; }
-  .sec-head .minus { color: #888; font-size: 11px; }
+  .sec-head .minus { color: #666; font-size: 13px; border: 0; background: none; padding: 0 2px; cursor: pointer; line-height: 1; }
+  .sec-head .minus:hover { color: #000; }
+  .chat-list-wrap { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-top: 0; }
+  #chat-list td { white-space: normal; vertical-align: top; }
+  #chat-list td.msg { width: 100%; word-break: break-word; }
+  #chat-list tr.mine td { background: #eef5ff !important; }
+  .chat-input { display: flex; gap: 6px; padding: 6px; border: 1px solid var(--line); border-top: 0; background: #f7f7f7; }
+  .chat-input input { flex: 1; min-width: 0; height: 22px; border: 1px solid #999; padding: 0 6px; }
   .sec-head .count { margin-left: auto; color: var(--link); font-size: 12px; }
   select.mini { height: 18px; font-size: 11px; border: 1px solid #aaa; background: #fff; min-width: 180px; }
   .toolbar { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; background: linear-gradient(#f7f7f7, #e6e6e6);
@@ -83,8 +86,9 @@
   .grid tr.off td { color: #999; }
   .grid tr.grp td { background: #f3f3f3 !important; }
   .grid tr.turn td { background: #fff6cc !important; }
-  .grid td.note { white-space: normal; min-width: 14em; max-width: 26em; }
-  .grid td.note input { height: 20px; width: 16em; max-width: 60vw; border: 1px solid #999; padding: 0 4px; font-size: 12px; background: #fffbe6; }
+  .grid td.note { white-space: normal; min-width: 26em; max-width: 44em; }
+  .grid td.note .noteedit { display: flex; align-items: center; gap: 4px; }
+  .grid td.note input { flex: 1; min-width: 12em; height: 22px; width: 30em; max-width: 70vw; border: 1px solid #999; padding: 0 4px; font-size: 12px; background: #fffbe6; }
   .grid td.link { color: var(--link); }
   .grid .cb { width: 22px; padding: 0 4px; text-align: center; }
   .grid .cb input { margin: 0; width: 12px; height: 12px; }
@@ -144,10 +148,19 @@
     <input placeholder="搜尋 . . ." aria-label="搜尋">
   </div>
 </header>
-<div class="crumbbar"><span class="home"></span><span id="crumb"></span><div class="ticker" aria-live="off"><span id="ticker"></span></div></div>
+<div class="crumbbar"><span class="home"></span><span id="crumb"></span></div>
 <div class="layout">
   <aside class="strip"><i></i>導覽器</aside>
-  <main class="content"><div id="main">載入中…</div></main>
+  <main class="content"><div id="main">載入中…</div>
+    <section class="sec" id="chat" hidden>
+      <div class="sec-head"><button class="minus" id="chat-toggle" title="收合／展開">⊟</button><b>討論區</b><span class="count" id="chat-count"></span></div>
+      <div id="chat-body">
+        <div class="toolbar"><span class="tb"></span><span class="tb"></span><span class="tb-sep"></span><span class="tb-menu">動作 ▾</span></div>
+        <div class="chat-list-wrap" id="chat-scroll"><table class="grid"><thead><tr><th style="width:4em">時間</th><th style="width:7em">發言者</th><th>內容</th></tr></thead><tbody id="chat-list"></tbody></table></div>
+        <div class="chat-input"><input id="chat-input" maxlength="200" autocomplete="off" aria-label="留言"><button class="btn" id="chat-send">發表</button></div>
+      </div>
+    </section>
+  </main>
 </div>
 <div id="toast" hidden></div>
 <script type="module" src="./src/app.js"></script>

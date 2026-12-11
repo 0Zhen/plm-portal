@@ -56,3 +56,19 @@ export function watchSecret(code, uid, cb) {
 }
 export async function setHostData(code, data) { write(`rooms/${code}/host/state`, data); }
 export async function getHostData(code) { return read(`rooms/${code}/host/state`); }
+
+// 聊天室：每則訊息一個 key，依時間排序
+export async function sendChat(code, msg) {
+  write(`rooms/${code}/chat/${msg.t}-${Math.random().toString(36).slice(2, 6)}`, msg);
+}
+export function watchChat(code, cb) {
+  const pre = `rooms/${code}/chat/`;
+  return listen((p) => p.startsWith(pre), () => {
+    const out = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k.startsWith(P + pre)) out.push(read(k.slice(P.length)));
+    }
+    cb(out.sort((a, b) => a.t - b.t).slice(-100));
+  });
+}
