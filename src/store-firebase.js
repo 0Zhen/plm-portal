@@ -19,6 +19,10 @@ const db = getFirestore(app);
 export const mode = 'firebase';
 
 export async function init() {
+  // 先等瀏覽器裡保存的登入狀態讀回來；直接呼叫 signInAnonymously 會在還原完成前建立新身分，
+  // 重新整理後就變成另一個人（不再是專案成員、主持人也失去權限）。
+  await auth.authStateReady();
+  if (auth.currentUser) return auth.currentUser.uid;
   const cred = await signInAnonymously(auth);
   return cred.user.uid;
 }

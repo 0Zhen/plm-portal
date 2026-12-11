@@ -20,16 +20,17 @@ service cloud.firestore {
 
       match /players/{uid} {
         allow read: if signedIn();
-        // 只能用自己的身分、在開局前加入
+        // 只能用自己的身分加入；開局前是正式成員，遊戲中只能以候補身分（alive=false, pending=true）加入
         allow create: if signedIn() && request.auth.uid == uid
-          && roomData(code).status == 'lobby'
-          && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'alive', 'vote', 'voteRound', 'votedAt'])
+          && (roomData(code).status == 'lobby'
+              || (request.resource.data.alive == false && request.resource.data.pending == true))
+          && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'alive', 'pending', 'vote', 'voteRound', 'votedAt'])
           && request.resource.data.name is string && request.resource.data.name.size() <= 20;
         // 本人：改名字、投票；主持人：改存活與清票
         allow update: if signedIn() && (
           (request.auth.uid == uid && onlyKeys(['name', 'vote', 'voteRound', 'votedAt', 'notes', 'notedAt'])
             && (!('name' in request.resource.data) || request.resource.data.name.size() <= 20))
-          || (isHost(code) && onlyKeys(['alive', 'vote', 'voteRound'])));
+          || (isHost(code) && onlyKeys(['alive', 'pending', 'vote', 'voteRound'])));
         allow delete: if false;
       }
 
@@ -39,7 +40,7 @@ service cloud.firestore {
         allow write: if isHost(code);
       }
 
-      // 聊天室：專案成員才能發言；不能修改或刪除
+      // 聊天室：登入者都能發言（含候補與檢視者）；不能修改或刪除
       match /chat/{msgId} {
         allow read: if signedIn();
         allow create: if signedIn()
@@ -48,7 +49,7 @@ service cloud.firestore {
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 200
           && request.resource.data.name is string && request.resource.data.name.size() <= 20
-          && exists(/databases/$(database)/documents/rooms/$(code)/players/$(request.auth.uid));
+          && exists(/databases/$(database)/documents/rooms/$(code));
         allow update, delete: if false;
       }
 

@@ -34,6 +34,7 @@ function leave() {
 
 function enter(code) {
   state.unsub.forEach((u) => u());
+  state.rejoinTried = false;
   state.code = code;
   saveLocal('room', code);
   history.replaceState(null, '', `${location.search}#PRJ-${code}`);
@@ -49,7 +50,7 @@ function enter(code) {
     }),
     store.watchPlayers(code, (ps) => {
       state.players = ps.sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
-      render(); hostAutomation();
+      render(); hostAutomation(); autoRejoin(code);
     }),
     store.watchSecret(code, state.uid, (s) => { state.secret = s; render(); }),
     store.watchChat(code, (msgs) => { state.chat = msgs; renderChat(); }),
@@ -67,15 +68,31 @@ async function createProject(name) {
   enter(code);
 }
 
+// 把自己加進專案：大廳時是正式成員；遊戲進行中列為候補（alive=false, pending=true），下一局再參加
+async function joinRoom(code, room, name) {
+  const lobby = room.status === 'lobby';
+  await store.setPlayer(code, state.uid, {
+    name, joinedAt: Date.now(), alive: lobby, pending: !lobby, vote: null, voteRound: 0,
+  });
+  if (!lobby) toast('專案審查中，您已列為候補成員，下一局開始時加入');
+}
+
 async function openProject(code, name) {
   const room = await store.getRoom(code);
   if (!room) return toast(`查無專案 PRJ-${code}`);
   const me = await store.getPlayer(code, state.uid);
   if (me) await store.setPlayer(code, state.uid, { name });           // 原本的成員回來：只更新名字
-  else if (room.status === 'lobby') {
-    await store.setPlayer(code, state.uid, { name, joinedAt: Date.now(), alive: true, vote: null, voteRound: 0 });
-  } else toast('專案已在審查中，您以檢視者身分開啟');
+  else await joinRoom(code, room, name);
   enter(code);
+}
+
+async function autoRejoin(code) {
+  if (state.rejoinTried || !state.room || state.code !== code) return;
+  if (state.players.some((p) => p.uid === state.uid)) { state.rejoinTried = true; return; }
+  const name = loadLocal('name');
+  if (!name) return;
+  state.rejoinTried = true;
+  try { await joinRoom(code, state.room, name); } catch (e) { console.error('rejoin', e); }
 }
 
 // ---------------- 主持人動作 ----------------
@@ -116,7 +133,7 @@ async function hostDeal() {
   await store.setHostData(state.code, d);
   for (const uid of uids) {
     await store.setSecret(state.code, uid, { word: d.roles[uid] === 'undercover' ? d.undercover : d.civilian });
-    await store.setPlayer(state.code, uid, { alive: true, vote: null, voteRound: 0 });
+    await store.setPlayer(state.code, uid, { alive: true, pending: false, vote: null, voteRound: 0 });
   }
   await store.updateRoom(state.code, {
     status: 'describe', round: 1, voteId: 0, lastOut: null, tie: [], result: null, roundStartedAt: Date.now(),
@@ -183,7 +200,7 @@ async function hostAutomation() {
 }
 
 async function hostReset() {
-  for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, vote: null, voteRound: 0 });
+  for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false, vote: null, voteRound: 0 });
   await store.updateRoom(state.code, {
     status: 'lobby', round: 0, lastOut: null, tie: [], result: null,
     log: logLine('專案重新開立，等待成員加入'),
@@ -326,7 +343,7 @@ function renderProject() {
   if (voting) {
     const alive = alivePlayers();
     const n = alive.filter((p) => p.voteRound === r.voteId && p.vote).length;
-    html += `<div class="notice warn">${ecn(r.round)} 簽核中（${n} / ${alive.length}）。${myAlive ? '請在「變更流程任務」中您的任務列選擇投票對象。' : '您的帳號已停用，無簽核權限。'}</div>`;
+    html += `<div class="notice warn">${ecn(r.round)} 簽核中（${n} / ${alive.length}）。${myAlive ? '請在「變更流程任務」中您的任務列選擇投票對象。' : me && me.pending ? '您是候補成員，下一個專案開立時加入。' : '您的帳號已停用，無簽核權限。'}</div>`;
   }
   if (r.status === 'end' && r.result) {
     const civWin = r.result.winner === 'civilian';
@@ -343,7 +360,7 @@ function renderProject() {
     const alive = p.alive !== false, mine = p.uid === state.uid;
     return `<tr class="${alive ? '' : 'off'}"><td class="cb"><input type="checkbox" tabindex="-1"></td><td class="ic">${ICON.user}</td>
       <td class="tree2">${esc(p.name)}${p.uid === r.host ? '（管理員）' : ''}</td>
-      <td>${alive ? '啟用' : '已停用'}</td>
+      <td>${alive ? '啟用' : p.pending ? '候補（下一局）' : '已停用'}</td>
       <td>${mine ? secretCell : ''}</td><td class="muted">${mine ? '本人' : ''}</td></tr>`;
   }).join('');
   html += `<div id="sec-members">` + section('成員', '<select class="mini"><option>依角色顯示成員</option></select>', state.players.length + 1,
@@ -361,7 +378,7 @@ function renderProject() {
   for (let k = r.round; k >= 1 && r.status !== 'lobby'; k--) {
     const cur = k === r.round;
     const flow = `ECNForm_Workflow_PRJ-${esc(state.code)}_${ecn(k)}`;
-    const people = cur ? speakOrder(r, k).concat(state.players.filter((p) => p.alive === false))
+    const people = cur ? speakOrder(r, k).concat(state.players.filter((p) => p.alive === false && !p.pending))
       : state.players.filter((p) => (p.notes || {})[noteKey(r, k)]);
     taskCount += people.length + 1;
     taskBody += `<tr class="grp"><td class="cb"><input type="checkbox" tabindex="-1"></td>
@@ -457,21 +474,20 @@ function renderChat() {
       <td class="nowrap">${esc(m.name)}</td><td class="msg">${esc(m.text)}</td></tr>`;
   }).join('') : '<tr><td colspan="3" class="muted">尚無留言</td></tr>';
   if (nearBottom || state.chatJustSent) { scroller.scrollTop = scroller.scrollHeight; state.chatJustSent = false; }
-  const me = state.players.find((p) => p.uid === state.uid);
-  const input = $('#chat-input'), btn = $('#chat-send');
-  input.disabled = btn.disabled = !me;
-  input.placeholder = me ? '輸入留言，按 Enter 發表' : '僅專案成員可發表留言';
+  const input = $('#chat-input');
+  input.placeholder = '輸入留言，按 Enter 發表';
 }
 
 async function sendChat() {
   const input = $('#chat-input');
   const text = input.value.trim().slice(0, 200);
   const me = state.players.find((p) => p.uid === state.uid);
-  if (!text || !me) return;
+  const name = (me && me.name) || loadLocal('name') || '訪客';
+  if (!text) return;
   input.value = '';
   state.chatJustSent = true;
   try {
-    await store.sendChat(state.code, { uid: state.uid, name: me.name, text, t: Date.now() });
+    await store.sendChat(state.code, { uid: state.uid, name: name.slice(0, 20), text, t: Date.now() });
   } catch (e) {
     input.value = text;
     toast('留言失敗：' + (e.code || e.message || e));
