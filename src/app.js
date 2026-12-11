@@ -3,7 +3,9 @@
 import { firebaseConfig } from './firebase-config.js';
 import { deal, tally, winner, newRoomCode, defaultUndercoverCount, MIN_PLAYERS } from './game.js';
 
-const store = firebaseConfig.apiKey
+// 網址加 ?demo=1 可強制使用本機示範模式（測試用，不碰正式資料庫）
+const forceDemo = new URLSearchParams(location.search).has('demo');
+const store = firebaseConfig.apiKey && !forceDemo
   ? await import('./store-firebase.js')
   : await import('./store-local.js');
 
@@ -25,7 +27,7 @@ function leave() {
   state.unsub.forEach((u) => u());
   Object.assign(state, { code: null, room: null, players: [], secret: null, unsub: [], revealed: false });
   saveLocal('room', '');
-  history.replaceState(null, '', location.pathname);
+  history.replaceState(null, '', location.pathname + location.search);
   render();
 }
 
@@ -33,7 +35,7 @@ function enter(code) {
   state.unsub.forEach((u) => u());
   state.code = code;
   saveLocal('room', code);
-  history.replaceState(null, '', `#PRJ-${code}`);
+  history.replaceState(null, '', `${location.search}#PRJ-${code}`);
   state.unsub = [
     store.watchRoom(code, (r) => { state.room = r; render(); hostAutomation(); }),
     store.watchPlayers(code, (ps) => {
@@ -88,7 +90,7 @@ async function hostDeal() {
     await store.setPlayer(state.code, uid, { alive: true, vote: null, voteRound: 0 });
   }
   await store.updateRoom(state.code, {
-    status: 'describe', round: 1, voteId: 0, lastOut: null, tie: [], result: null,
+    status: 'describe', round: 1, voteId: 0, lastOut: null, tie: [], result: null, roundStartedAt: Date.now(),
     log: logLine(`${ecn(1)} 已發布，${uids.length} 位成員進行設計審查`),
   });
 }
@@ -114,7 +116,7 @@ async function hostAutomation() {
   const res = tally(votes, alive.map((p) => p.uid));
   if (!res.out) {
     await store.updateRoom(state.code, {
-      status: 'describe', round: r.round + 1, lastOut: null, tie: res.tie.map(nameOf),
+      status: 'describe', round: r.round + 1, lastOut: null, tie: res.tie.map(nameOf), roundStartedAt: Date.now(),
       log: logLine(`${ecn(r.round)} 平票（${res.tie.map(nameOf).join('、')}），無成員停用`),
     });
     return;
@@ -135,7 +137,7 @@ async function hostAutomation() {
     });
   } else {
     await store.updateRoom(state.code, {
-      status: 'describe', round: r.round + 1, lastOut: { uid: res.out, name: outName }, tie: [],
+      status: 'describe', round: r.round + 1, lastOut: { uid: res.out, name: outName }, tie: [], roundStartedAt: Date.now(),
       log: logLine(`${ecn(r.round)} 駁回 ${outName}（${res.counts[res.out]} 票），帳號已停用`),
     });
   }
@@ -150,7 +152,7 @@ async function hostReset() {
 }
 
 async function castVote(target) {
-  await store.setPlayer(state.code, state.uid, { vote: target, voteRound: state.room.voteId });
+  await store.setPlayer(state.code, state.uid, { vote: target, voteRound: state.room.voteId, votedAt: Date.now() });
 }
 
 // ---------------- 畫面 ----------------
@@ -169,26 +171,57 @@ function render() {
   renderProject();
 }
 
+const fmtTime = (t) => {
+  if (!t) return '';
+  const d = new Date(t), z = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}/${z(d.getMonth() + 1)}/${z(d.getDate())}, ${z(d.getHours())}:${z(d.getMinutes())} TST`;
+};
+const ICON = {
+  role: '<span class="ico ico-role" aria-hidden="true"></span>',
+  user: '<span class="ico ico-user" aria-hidden="true"></span>',
+  task: '<span class="ico ico-task" aria-hidden="true"></span>',
+  doc: '<span class="ico ico-doc" aria-hidden="true"></span>',
+};
+const TOOLBAR = `<div class="toolbar">
+  <span class="tb"></span><span class="tb tb-del"></span><span class="tb"></span><span class="tb"></span><span class="tb"></span>
+  <span class="tb-sep"></span><span class="tb-menu">動作 ▾</span>
+  <span class="tb-right"><input class="treefind" placeholder="在樹中尋找" aria-label="在樹中尋找"><span class="tb-help">?</span></span></div>`;
+
+function section(title, extra, count, body) {
+  return `<section class="sec">
+    <div class="sec-head"><span class="minus">⊟</span><b>${title}</b>${extra || ''}<span class="count">（ 共 ${count} 個物件 ）</span></div>
+    ${TOOLBAR}${body}</section>`;
+}
+
+function chrome(crumbs, title, tabs) {
+  $('#crumb').innerHTML = crumbs.map((c) => `<span>${c}</span>`).join('');
+  $('#username').textContent = loadLocal('name') || '訪客';
+  return `<div class="title-row">${title}</div>
+    <div class="tabs">${tabs.map(([t, on]) => `<span class="tab ${on ? 'on' : ''}" ${on ? '' : 'data-locked'}>${t}</span>`).join('')}</div>`;
+}
+
 function renderHome() {
-  $('#crumb').innerHTML = '<span>首頁</span><span>我的工作</span>';
-  $('#main').innerHTML = `
-    <h1 class="page-title">我的工作</h1>
-    <div class="grid2">
-      <section class="card">
-        <h2>開啟專案</h2>
-        <label class="field"><span>使用者名稱</span><input id="name" maxlength="20" autocomplete="off" value="${esc(loadLocal('name'))}" placeholder="例：王小明"></label>
-        <label class="field"><span>專案料號</span><input id="code" maxlength="8" autocomplete="off" placeholder="PRJ-XXXX" style="text-transform:uppercase"></label>
-        <div class="row"><button class="btn primary" id="open">開啟</button><button class="btn" id="create">建立新專案</button></div>
-      </section>
-      <section class="card">
-        <h2>系統公告</h2>
-        <table class="tbl"><tbody>
-          <tr><td class="muted nowrap">12/11</td><td>ECN 簽核流程已改為線上即時簽核。</td></tr>
-          <tr><td class="muted nowrap">12/02</td><td>零件描述欄位屬機密資料，預設遮蔽，按住「檢視」才會顯示。</td></tr>
-          <tr><td class="muted nowrap">11/20</td><td>按 Esc 可快速遮蔽所有機密欄位。</td></tr>
-        </tbody></table>
-      </section>
-    </div>`;
+  $('#main').innerHTML = chrome(['產品', '我的工作'],
+    `${ICON.doc}<span class="obj-title">我的工作</span>`,
+    [['首頁', true], ['待辦事項', false], ['最近開啟', false], ['我的專案', false]]) + `
+    <div class="sublinks"><a>開啟專案</a> | <a>系統公告</a></div>
+    <section class="sec">
+      <div class="sec-head"><span class="minus">⊟</span><b>開啟專案</b></div>
+      <table class="form"><tbody>
+        <tr><th>使用者名稱：</th><td><input id="name" maxlength="20" autocomplete="off" value="${esc(loadLocal('name'))}" placeholder="例：王小明"></td></tr>
+        <tr><th>專案料號：</th><td><input id="code" maxlength="8" autocomplete="off" placeholder="PRJ-XXXX" style="text-transform:uppercase"></td></tr>
+        <tr><th></th><td><button class="btn" id="open">開啟</button> <button class="btn" id="create">建立新專案</button></td></tr>
+      </tbody></table>
+    </section>
+    <section class="sec">
+      <div class="sec-head"><span class="minus">⊟</span><b>系統公告</b><span class="count">（ 共 3 個物件 ）</span></div>
+      <div class="grid-wrap"><table class="grid"><thead><tr><th style="width:9em">日期</th><th>內容</th></tr></thead><tbody>
+        <tr><td>2026/12/11</td><td>ECN 簽核流程已改為線上即時簽核。</td></tr>
+        <tr><td>2026/12/02</td><td>成員描述欄位屬機密資料，預設遮蔽，按住「檢視」才會顯示。</td></tr>
+        <tr><td>2026/11/20</td><td>按 Esc 可快速遮蔽所有機密欄位。</td></tr>
+      </tbody></table></div>
+    </section>`;
+  bindLocked();
   const nameEl = $('#name'), codeEl = $('#code');
   const getName = () => {
     const n = nameEl.value.trim();
@@ -196,8 +229,8 @@ function renderHome() {
     saveLocal('name', n);
     return n;
   };
-  $('#create').onclick = async () => { const n = getName(); if (n) guard(() => createProject(n)); };
-  $('#open').onclick = async () => {
+  $('#create').onclick = () => { const n = getName(); if (n) guard(() => createProject(n)); };
+  $('#open').onclick = () => {
     const n = getName(); if (!n) return;
     const c = codeEl.value.trim().toUpperCase().replace(/^PRJ-?/, '');
     if (c.length !== 4) return toast('料號格式：PRJ-XXXX');
@@ -209,115 +242,126 @@ function renderProject() {
   const r = state.room, me = state.players.find((p) => p.uid === state.uid);
   const host = isHost();
   const myAlive = me && me.alive !== false;
-  $('#crumb').innerHTML = `<span>首頁</span><span>專案</span><span>PRJ-${esc(state.code)}</span>`;
-
-  const word = state.secret && state.secret.word;
-  const wordCell = r.status === 'lobby' || !word
-    ? '<span class="muted">尚未指派</span>'
-    : `<span class="secret ${state.revealed ? 'show' : ''}" id="secret">${state.revealed ? esc(word) : '●●●●●●'}</span>
-       <button class="btn sm" id="peek" title="按住檢視">檢視</button>`;
-
   const voting = r.status === 'vote';
-  const rows = state.players.map((p, i) => {
-    const alive = p.alive !== false;
-    const signed = voting && alive && p.voteRound === r.voteId && p.vote;
-    let action = '';
-    if (voting && myAlive && alive && p.uid !== state.uid) {
-      const chosen = me.voteRound === r.voteId && me.vote === p.uid;
-      action = `<button class="btn sm ${chosen ? 'danger' : ''}" data-vote="${esc(p.uid)}">${chosen ? '已駁回' : '駁回'}</button>`;
-    }
-    return `<tr class="${alive ? '' : 'disabled'}">
-      <td class="mono">${String(i + 1).padStart(2, '0')}</td>
-      <td>${esc(p.name)}${p.uid === state.uid ? ' <span class="tag">本人</span>' : ''}${p.uid === r.host ? ' <span class="tag">管理員</span>' : ''}</td>
-      <td>${alive ? '<span class="dot ok"></span>啟用' : '<span class="dot off"></span>已停用'}</td>
-      <td>${voting ? (alive ? (signed ? '已簽核' : '<span class="muted">待簽核</span>') : '—') : '—'}</td>
-      <td class="right">${action}</td></tr>`;
-  }).join('');
+  const word = state.secret && state.secret.word;
 
-  let notice = '';
-  if (r.status === 'describe' && r.lastOut) notice = `<div class="notice warn">${ecn(r.round - 1)} 簽核結果：<b>${esc(r.lastOut.name)}</b> 已停用。請繼續審查 ${ecn(r.round)}。</div>`;
-  if (r.status === 'describe' && r.tie && r.tie.length) notice = `<div class="notice">${ecn(r.round - 1)} 平票（${r.tie.map(esc).join('、')}），無成員停用。請繼續審查 ${ecn(r.round)}。</div>`;
+  // 標題列：主持人的「動作」選單
+  const actions = [];
+  if (host && r.status === 'lobby') actions.push(['deal', `發布 ${ecn(1)}`, state.players.length < MIN_PLAYERS]);
+  if (host && r.status === 'describe') actions.push(['startvote', `送出 ${ecn(r.round)} 簽核`]);
+  if (host && r.status === 'end') actions.push(['reset', '重新開立專案']);
+  actions.push(['leave', '關閉專案']);
+  const menu = `<span class="actmenu"><button class="btn sm" id="actbtn">動作 ▾</button>
+    <span class="menu" id="menu" hidden>${actions.map(([id, t, dis]) => `<button data-act="${id}" ${dis ? 'disabled' : ''}>${t}</button>`).join('')}</span></span>`;
+  const title = `${menu}${ICON.doc}<span class="obj-title">Normal ECN - PRJ-${esc(state.code)}${r.round ? ` / ${ecn(r.round)}` : ''}</span>
+    <span class="state">${STATUS_TEXT[r.status] || r.status}</span>`;
+
+  let html = chrome(['產品', '專案', `PRJ-${esc(state.code)}`], title,
+    [['詳細資訊', false], ['執行計劃', false], ['流程', true], ['記錄', false], ['變更清單', false], ['受影響物件', false], ['簽核設定', false]]);
+  html += '<div class="sublinks"><a href="#sec-members">成員</a> | <a href="#sec-tasks">變更流程任務</a> | <a href="#sec-log">路由/處理記錄</a></div>';
+
+  // 通知列
+  if (r.status === 'lobby') {
+    html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 ${MIN_PLAYERS} 位）。${host ? '成員到齊後，請從「動作」選單發布 ECN。' : '請等候管理員發布 ECN。'}</div>`;
+    if (host) {
+      const n = state.players.length, maxK = Math.max(1, Math.floor((n - 1) / 2)), k = Math.min(r.undercoverCount || 1, maxK);
+      html += `<div class="notice">異常件數量：<select id="k">${Array.from({ length: maxK }, (_, i) =>
+        `<option value="${i + 1}" ${i + 1 === k ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
+        <span class="muted">（建議 ${defaultUndercoverCount(n)}）</span></div>`;
+    }
+  }
+  if (r.status === 'describe') {
+    let msg = `${ecn(r.round)} 設計審查中：請依序口頭說明您負責的零件，但不要直接說出名稱。`;
+    if (r.lastOut) msg = `${ecn(r.round - 1)} 簽核結果：<b>${esc(r.lastOut.name)}</b> 已停用。` + msg;
+    if (r.tie && r.tie.length) msg = `${ecn(r.round - 1)} 平票（${r.tie.map(esc).join('、')}），無成員停用。` + msg;
+    if (host) msg += '說明完畢後，從「動作」選單送出簽核。';
+    html += `<div class="notice">${msg}</div>`;
+  }
   if (voting) {
     const alive = alivePlayers();
     const n = alive.filter((p) => p.voteRound === r.voteId && p.vote).length;
-    notice = `<div class="notice info">${ecn(r.round)} 簽核中：${n} / ${alive.length} 已簽核。${myAlive ? '請在成員列表選擇要駁回的對象（可改選）。' : '您的帳號已停用，無簽核權限。'}</div>`;
+    html += `<div class="notice warn">${ecn(r.round)} 簽核中（${n} / ${alive.length}）。${myAlive ? '請在「變更流程任務」中您的任務列選擇投票對象。' : '您的帳號已停用，無簽核權限。'}</div>`;
   }
   if (r.status === 'end' && r.result) {
     const civWin = r.result.winner === 'civilian';
-    notice = `<div class="notice ${civWin ? 'ok' : 'warn'}">
-      <b>結案報告：${civWin ? '審查通過（平民勝）' : '異常件流出（臥底勝）'}</b><br>
-      標準件描述：<b>${esc(r.result.civilian)}</b>　異常件描述：<b>${esc(r.result.undercover)}</b><br>
+    html += `<div class="notice ${civWin ? 'ok' : 'warn'}"><b>結案報告：${civWin ? '審查通過（平民勝）' : '異常件流出（臥底勝）'}</b>　
+      標準件：<b>${esc(r.result.civilian)}</b>　異常件：<b>${esc(r.result.undercover)}</b>　
       異常件負責人：<b>${r.result.undercovers.map(esc).join('、')}</b></div>`;
   }
 
-  let admin = '';
-  if (host) {
-    const n = state.players.length;
-    const maxK = Math.max(1, Math.floor((n - 1) / 2));
-    const k = Math.min(r.undercoverCount || 1, maxK);
-    const opts = Array.from({ length: maxK }, (_, i) => `<option value="${i + 1}" ${i + 1 === k ? 'selected' : ''}>${i + 1}</option>`).join('');
-    admin = `<section class="card">
-      <h2>專案管理（管理員）</h2>
-      ${r.status === 'lobby' ? `
-        <div class="row wrap">
-          <label class="field inline"><span>異常件數量</span><select id="k">${opts}</select></label>
-          <span class="muted">建議：${defaultUndercoverCount(n)}（目前 ${n} 位成員，至少 ${MIN_PLAYERS} 位）</span>
-        </div>
-        <div class="row"><button class="btn primary" id="deal" ${n < MIN_PLAYERS ? 'disabled' : ''}>發布 ${ecn(1)}</button></div>` : ''}
-      ${r.status === 'describe' ? `<div class="row"><button class="btn primary" id="startvote">送出 ${ecn(r.round)} 簽核</button><span class="muted">大家描述完後再送出</span></div>` : ''}
-      ${voting ? '<div class="muted">全部成員簽核後會自動結算。</div>' : ''}
-      ${r.status === 'end' ? '<div class="row"><button class="btn primary" id="reset">重新開立專案</button></div>' : ''}
-    </section>`;
-  }
+  // 成員（樹狀）
+  const secretCell = r.status === 'lobby' || !word
+    ? '<span class="muted">尚未指派</span>'
+    : `<span class="secret ${state.revealed ? 'show' : ''}">${state.revealed ? esc(word) : '●●●●●●'}</span><button class="btn xs" id="peek">檢視</button>`;
+  const memberRows = state.players.map((p) => {
+    const alive = p.alive !== false, mine = p.uid === state.uid;
+    return `<tr class="${alive ? '' : 'off'}"><td class="cb"><input type="checkbox" tabindex="-1"></td><td class="ic">${ICON.user}</td>
+      <td class="tree2">${esc(p.name)}${p.uid === r.host ? '（管理員）' : ''}</td>
+      <td>${alive ? '啟用' : '已停用'}</td>
+      <td>${mine ? secretCell : ''}</td><td class="muted">${mine ? '本人' : ''}</td></tr>`;
+  }).join('');
+  html += `<div id="sec-members">` + section('成員', '<select class="mini"><option>依角色顯示成員</option></select>', state.players.length + 1,
+    `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th><th class="ic"></th>
+      <th>角色/成員 ↑</th><th>狀況</th><th>描述</th><th>備註</th></tr></thead><tbody>
+      <tr><td class="cb"><input type="checkbox" tabindex="-1"></td><td class="ic">${ICON.role}</td><td class="tree1">⊟ 設計審查小組</td><td></td><td></td><td></td></tr>
+      ${memberRows}</tbody></table></div>
+      <div class="sel-count">（ 已選取 0 個物件 ）</div>`) + '</div>';
 
+  // 變更流程任務：每位成員一列簽核任務
+  const flow = `ECNForm_Workflow_PRJ-${esc(state.code)}_${r.round ? ecn(r.round) : 'DRAFT'}`;
+  const taskRows = r.status === 'lobby' ? '' : state.players.map((p) => {
+    const alive = p.alive !== false, mine = p.uid === state.uid;
+    const done = alive && p.voteRound === r.voteId && p.vote && (voting || r.status !== 'describe');
+    let vote = '';
+    if (voting && mine && alive) {
+      const cur = me.voteRound === r.voteId ? me.vote : '';
+      vote = `<select id="vote"><option value="">— 選擇駁回對象 —</option>${alivePlayers().filter((q) => q.uid !== state.uid)
+        .map((q) => `<option value="${esc(q.uid)}" ${q.uid === cur ? 'selected' : ''}>Reject ${esc(q.name)}</option>`).join('')}</select>`;
+    } else if (voting && alive) vote = done ? 'Submitted' : '';
+    const status = !alive ? '已終止' : r.status === 'end' ? '已完成' : voting ? (done ? '已完成' : '執行中') : '執行中';
+    return `<tr class="${alive ? '' : 'off'}"><td class="cb"><input type="checkbox" tabindex="-1"></td>
+      <td class="tree2">${ICON.task}Review</td><td>${done ? '✔' : ''}</td><td>${esc(p.name)}</td>
+      <td class="link">${flow}</td><td>${status}</td><td>${vote}</td>
+      <td>${voting ? 'false' : 'false'}</td><td>${fmtTime(r.roundStartedAt)}</td><td>${done ? fmtTime(p.votedAt) : ''}</td></tr>`;
+  }).join('');
+  html += `<div id="sec-tasks">` + section('變更流程任務', '<select class="mini"><option>全部</option></select>',
+    r.status === 'lobby' ? 0 : state.players.length + 1,
+    `<div class="grid-wrap"><table class="grid tasks"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th>
+      <th>變更物件/相關任務</th><th></th><th>工作負責人</th><th>流程</th><th>流程狀況</th><th>投票</th><th>逾期</th><th>開始日期</th><th>完成日期</th></tr></thead><tbody>
+      ${r.status === 'lobby' ? '<tr><td></td><td colspan="9" class="muted">尚未發布變更單</td></tr>' : `
+      <tr><td class="cb"><input type="checkbox" tabindex="-1"></td><td class="tree1">⊟ ${ICON.doc}PRJ-${esc(state.code)}, Normal ECN - ${ecn(r.round)}</td>
+        <td></td><td></td><td></td><td></td><td></td><td>false</td><td></td><td></td></tr>${taskRows}`}
+      </tbody></table></div>`) + '</div>';
+
+  // 路由/處理記錄
   const log = (r.log || []).slice().reverse().map((l) =>
-    `<tr><td class="mono muted nowrap">${new Date(l.t).toLocaleTimeString('zh-TW', { hour12: false })}</td><td>${esc(l.text)}</td></tr>`).join('');
+    `<tr><td class="nowrap">${fmtTime(l.t)}</td><td>${esc(l.text)}</td></tr>`).join('');
+  html += `<div id="sec-log">` + section('路由/處理記錄', '', (r.log || []).length,
+    `<div class="grid-wrap"><table class="grid"><thead><tr><th style="width:13em">時間</th><th>內容</th></tr></thead>
+      <tbody>${log || '<tr><td colspan="2" class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
 
-  $('#main').innerHTML = `
-    <div class="title-row">
-      <h1 class="page-title">PRJ-${esc(state.code)}</h1>
-      <span class="status s-${r.status}">${STATUS_TEXT[r.status] || r.status}</span>
-      <button class="btn sm ghost" id="leave">關閉專案</button>
-    </div>
-    ${notice}
-    <div class="grid2">
-      <section class="card">
-        <h2>專案資訊</h2>
-        <table class="kv"><tbody>
-          <tr><th>專案料號</th><td class="mono">PRJ-${esc(state.code)}</td></tr>
-          <tr><th>目前變更單</th><td class="mono">${r.round ? ecn(r.round) : '—'}</td></tr>
-          <tr><th>指派零件描述</th><td>${wordCell}</td></tr>
-          <tr><th>我的帳號狀態</th><td>${me ? (myAlive ? '啟用' : '已停用') : '<span class="muted">非專案成員</span>'}</td></tr>
-        </tbody></table>
-      </section>
-      ${admin || `<section class="card"><h2>作業說明</h2><ol class="steps">
-        <li>管理員發布 ECN 後，「指派零件描述」會顯示您負責的零件。</li>
-        <li>輪流口頭說明您的零件，但不要直接說出名稱。</li>
-        <li>簽核時駁回您認為描述不一致的成員。</li></ol></section>`}
-    </div>
-    <section class="card">
-      <h2>專案成員 <span class="muted small">${state.players.length} 位</span></h2>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>序號</th><th>姓名</th><th>帳號狀態</th><th>簽核</th><th></th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="5" class="muted">尚無成員</td></tr>'}</tbody></table></div>
-    </section>
-    <section class="card">
-      <h2>稽核紀錄</h2>
-      <table class="tbl"><tbody>${log || '<tr><td class="muted">尚無紀錄</td></tr>'}</tbody></table>
-    </section>`;
+  $('#main').innerHTML = html;
+  bindLocked();
 
-  $('#leave').onclick = leave;
   const peek = $('#peek');
-  if (peek) {
-    peek.addEventListener('pointerdown', (e) => { e.preventDefault(); state.revealed = true; render(); });
-  }
-  document.querySelectorAll('[data-vote]').forEach((b) => { b.onclick = () => guard(() => castVote(b.dataset.vote)); });
+  if (peek) peek.addEventListener('pointerdown', (e) => { e.preventDefault(); state.revealed = true; render(); });
+  const voteSel = $('#vote');
+  if (voteSel) voteSel.onchange = () => { if (voteSel.value) guard(() => castVote(voteSel.value)); };
   const kSel = $('#k');
   if (kSel) kSel.onchange = () => guard(() => store.updateRoom(state.code, { undercoverCount: Number(kSel.value) }));
-  const bind = (id, fn) => { const el = $(id); if (el) el.onclick = () => guard(fn); };
-  bind('#deal', hostDeal);
-  bind('#startvote', hostStartVote);
-  bind('#reset', hostReset);
+  $('#actbtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
+  const acts = { deal: hostDeal, startvote: hostStartVote, reset: hostReset, leave: async () => leave() };
+  document.querySelectorAll('[data-act]').forEach((b) => {
+    b.onclick = () => { $('#menu').hidden = true; guard(acts[b.dataset.act]); };
+  });
 }
+
+function bindLocked() {
+  document.querySelectorAll('#main [data-locked]').forEach((el) => {
+    el.onclick = () => toast('您沒有此頁籤的存取權限，請洽系統管理員。');
+  });
+}
+addEventListener('click', () => { const m = $('#menu'); if (m) m.hidden = true; });
 
 async function guard(fn) {
   if (state.busy) return;
