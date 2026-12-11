@@ -2,6 +2,7 @@
 // 對照：專案料號＝房號、指派零件描述＝你的詞、ECN＝一輪、簽核駁回＝投票、成員停用＝出局。
 import { firebaseConfig } from './firebase-config.js';
 import { deal, tally, winner, newRoomCode, defaultUndercoverCount, MIN_PLAYERS } from './game.js';
+import { CATEGORIES, WORD_PAIRS, pairKey } from './words.js';
 
 // 網址加 ?demo=1 可強制使用本機示範模式（測試用，不碰正式資料庫）
 const forceDemo = new URLSearchParams(location.search).has('demo');
@@ -129,8 +130,31 @@ async function hostDeal() {
   const uids = state.players.map((p) => p.uid);
   if (uids.length < MIN_PLAYERS) return toast(`至少要 ${MIN_PLAYERS} 位成員才能發布`);
   const k = state.room.undercoverCount || 1;
-  const d = deal(uids, k);
-  await store.setHostData(state.code, d);
+  const cat = state.room.category || 'all';
+  const prev = (await store.getHostData(state.code)) || {};
+  let used = new Set(prev.used || []);
+  let pairs;
+  if (cat === 'custom') {
+    // 自訂題目：只存在主持人瀏覽器，發布時才寫進只有主持人讀得到的資料
+    const a = (state.customA || '').trim(), b = (state.customB || '').trim();
+    if (!a || !b) return toast('請輸入兩個自訂詞');
+    if (a === b) return toast('兩個自訂詞不能一樣');
+    if (a.length > 20 || b.length > 20) return toast('自訂詞最多 20 字');
+    pairs = [[a, b]];
+  } else {
+    const pool = cat === 'all' ? WORD_PAIRS : (CATEGORIES.find((c) => c.id === cat) || { pairs: WORD_PAIRS }).pairs;
+    pairs = pool.filter((pr) => !used.has(pairKey(pr)));
+    if (!pairs.length) {
+      // 這個類別全部出過了：清掉這個類別的紀錄，從頭再來
+      pool.forEach((pr) => used.delete(pairKey(pr)));
+      pairs = pool;
+      toast('這個類別的題目都出過了，重新開始抽題');
+    }
+  }
+  const d = deal(uids, k, pairs);
+  used.add(pairKey([d.civilian, d.undercover]));
+  await store.setHostData(state.code, { ...d, used: [...used] });
+  if (cat === 'custom') { state.customA = ''; state.customB = ''; }
   for (const uid of uids) {
     await store.setSecret(state.code, uid, { word: d.roles[uid] === 'undercover' ? d.undercover : d.civilian });
     await store.setPlayer(state.code, uid, { alive: true, pending: false, vote: null, voteRound: 0 });
@@ -327,9 +351,19 @@ function renderProject() {
     html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 ${MIN_PLAYERS} 位）。${host ? '成員到齊後，請從「動作」選單發布 ECN。' : '請等候管理員發布 ECN。'}</div>`;
     if (host) {
       const n = state.players.length, maxK = Math.max(1, Math.floor((n - 1) / 2)), k = Math.min(r.undercoverCount || 1, maxK);
-      html += `<div class="notice">異常件數量：<select id="k">${Array.from({ length: maxK }, (_, i) =>
-        `<option value="${i + 1}" ${i + 1 === k ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
-        <span class="muted">（建議 ${defaultUndercoverCount(n)}）</span></div>`;
+      const cat = r.category || 'all';
+      const catOpts = [['all', '全部類別'], ...CATEGORIES.map((c) => [c.id, `${c.name}（${c.pairs.length}）`]), ['custom', '自訂題目']]
+        .map(([v, t]) => `<option value="${v}" ${v === cat ? 'selected' : ''}>${t}</option>`).join('');
+      html += `<div class="notice settings">
+        <label>異常件數量：<select id="k">${Array.from({ length: maxK }, (_, i) =>
+          `<option value="${i + 1}" ${i + 1 === k ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
+          <span class="muted">（建議 ${defaultUndercoverCount(n)}）</span></label>
+        <label>題目類別：<select id="cat">${catOpts}</select></label>
+        ${cat === 'custom' ? `<span class="custom">
+          <input id="customA" maxlength="20" placeholder="詞 A" autocomplete="off" value="${esc(state.customA || '')}">
+          <input id="customB" maxlength="20" placeholder="詞 B" autocomplete="off" value="${esc(state.customB || '')}">
+          <span class="muted">只存在您的瀏覽器，發布時隨機決定哪個給異常件</span></span>`
+          : '<span class="muted">同一專案出過的題目不會重複</span>'}</div>`;
     }
   }
   if (r.status === 'describe') {
@@ -428,6 +462,8 @@ function renderProject() {
       <tbody>${log || '<tr><td colspan="2" class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
 
   const hadNoteFocus = document.activeElement && document.activeElement.id === 'note';
+  const ae = document.activeElement;
+  const refocus = ae && ae.id && ae.tagName === 'INPUT' && $('#main').contains(ae) ? { id: ae.id, pos: ae.selectionStart || 0 } : null;
   $('#main').innerHTML = html;
   bindLocked();
   document.querySelectorAll('[data-collapse]').forEach((b) => {
@@ -449,6 +485,17 @@ function renderProject() {
   if (voteSel) voteSel.onchange = () => { if (voteSel.value) guard(() => castVote(voteSel.value)); };
   const kSel = $('#k');
   if (kSel) kSel.onchange = () => guard(() => store.updateRoom(state.code, { undercoverCount: Number(kSel.value) }));
+  const catSel = $('#cat');
+  if (catSel) catSel.onchange = () => guard(() => store.updateRoom(state.code, { category: catSel.value }));
+  for (const id of ['customA', 'customB']) {
+    const el = $('#' + id);
+    if (el) el.oninput = () => { state[id] = el.value; };
+  }
+  // 別人加入等原因重畫頁面時，把游標放回原本的輸入框
+  if (refocus) {
+    const el = document.getElementById(refocus.id);
+    if (el && el.id !== 'note') { el.focus(); try { el.setSelectionRange(refocus.pos, refocus.pos); } catch { /* select 沒有游標 */ } }
+  }
   $('#actbtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
   const acts = { deal: hostDeal, startvote: hostStartVote, reset: hostReset, leave: async () => leave() };
   document.querySelectorAll('[data-act]').forEach((b) => {
