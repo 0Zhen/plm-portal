@@ -37,7 +37,15 @@ function enter(code) {
   saveLocal('room', code);
   history.replaceState(null, '', `${location.search}#PRJ-${code}`);
   state.unsub = [
-    store.watchRoom(code, (r) => { state.room = r; render(); hostAutomation(); }),
+    store.watchRoom(code, (r, err) => {
+      if (err) {
+        console.error(err);
+        $('#main').innerHTML = `<div class="notice warn">系統錯誤：${esc(err.code || err.message)}。請確認資料庫安全規則已發布。</div>`;
+        return;
+      }
+      if (!r) { toast(`查無專案 PRJ-${code}`); queueMicrotask(leave); return; } // 專案不存在（例如以前在本機示範模式開的）
+      state.room = r; render(); hostAutomation();
+    }),
     store.watchPlayers(code, (ps) => {
       state.players = ps.sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
       render(); hostAutomation();

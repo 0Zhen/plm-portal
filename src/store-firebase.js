@@ -30,7 +30,9 @@ export async function getRoom(code) {
 }
 export async function createRoom(code, data) { await setDoc(roomRef(code), data); }
 export async function updateRoom(code, patch) { await updateDoc(roomRef(code), patch); }
-export function watchRoom(code, cb) { return onSnapshot(roomRef(code), (s) => cb(s.exists() ? s.data() : null)); }
+export function watchRoom(code, cb) {
+  return onSnapshot(roomRef(code), (s) => cb(s.exists() ? s.data() : null), (err) => cb(null, err));
+}
 
 export async function setPlayer(code, uid, data) {
   await setDoc(doc(db, 'rooms', code, 'players', uid), data, { merge: true });
@@ -41,7 +43,8 @@ export async function getPlayer(code, uid) {
 }
 export function watchPlayers(code, cb) {
   return onSnapshot(collection(db, 'rooms', code, 'players'),
-    (qs) => cb(qs.docs.map((d) => ({ uid: d.id, ...d.data() }))));
+    (qs) => cb(qs.docs.map((d) => ({ uid: d.id, ...d.data() }))),
+    (err) => console.error('players', err));
 }
 
 export async function setSecret(code, uid, data) { await setDoc(doc(db, 'rooms', code, 'secrets', uid), data); }
