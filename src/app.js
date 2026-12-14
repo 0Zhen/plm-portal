@@ -5,6 +5,7 @@ import { deal, tally, winner, newRoomCode, defaultUndercoverCount, MIN_PLAYERS, 
 import { CATEGORIES, WORD_PAIRS, pairKey } from './words.js';
 import { HINTS, GENERIC_HINTS } from './hints.js';
 import { FACES, partName, rollDice, onesWild, countFace, isValidBid, minRaise, botDecide, nextTurn } from './dice.js';
+import { HAND_NAMES, ACTION_NAMES, cardText, isRedSuit, newDeck, evaluate, compareHands, buildPots, botAction } from './holdem.js';
 
 // 網址加 ?demo=1 可強制使用本機示範模式（測試用，不碰正式資料庫）
 const forceDemo = new URLSearchParams(location.search).has('demo');
@@ -67,9 +68,12 @@ async function createProject(name, type = 'ecn') {
   let code;
   for (let i = 0; i < 5; i++) { code = newRoomCode(); if (!(await store.getRoom(code))) break; }
   const base = { host: state.uid, type, status: 'lobby', round: 0, result: null, log: [], createdAt: Date.now() };
-  await store.createRoom(code, type === 'dice'
-    ? { ...base, startDice: 5, wild: true, counts: {}, order: [], seq: 0, bid: null, bids: [], reveal: null }
-    : { ...base, voteId: 0, undercoverCount: 1, lastOut: null, tie: [] });
+  const byType = {
+    dice: { startDice: 5, wild: true, counts: {}, order: [], seq: 0, bid: null, bids: [], reveal: null },
+    poker: { startChips: 1000, sb: 10, bb: 20, turnSec: 60, order: [], stacks: {}, seq: 0, showdown: null },
+    ecn: { voteId: 0, undercoverCount: 1, lastOut: null, tie: [] },
+  };
+  await store.createRoom(code, { ...base, ...(byType[type] || byType.ecn) });
   await store.setPlayer(code, state.uid, { name, joinedAt: Date.now(), alive: true, vote: null, voteRound: 0 });
   enter(code);
 }
@@ -221,6 +225,7 @@ async function hostAutomationStep() {
   const r = state.room;
   if (!isHost() || !r) return;
   if (r.type === 'dice') return diceAutomation();
+  if (r.type === 'poker') return pokerAutomation();
   if (r.status === 'describe') {
     const tag = `${r.gameId}-${r.round}`;
     const sp = currentSpeaker(r);
@@ -466,7 +471,7 @@ function renderHome() {
       <table class="form"><tbody>
         <tr><th>使用者名稱：</th><td><input id="name" maxlength="20" autocomplete="off" value="${esc(loadLocal('name'))}" placeholder="例：王小明"></td></tr>
         <tr><th>專案料號：</th><td><input id="code" maxlength="8" autocomplete="off" placeholder="PRJ-XXXX" style="text-transform:uppercase"></td></tr>
-        <tr><th>新專案類型：</th><td><select id="ptype"><option value="ecn">Normal ECN（設計審查）</option><option value="dice">Inventory Audit（庫存盤點）</option></select></td></tr>
+        <tr><th>新專案類型：</th><td><select id="ptype"><option value="ecn">Normal ECN（設計審查）</option><option value="dice">Inventory Audit（庫存盤點）</option><option value="poker">Supplier Quotation（德州撲克）</option></select></td></tr>
         <tr><th></th><td><button class="btn" id="open">開啟</button> <button class="btn" id="create">建立新專案</button></td></tr>
       </tbody></table>
     </section>
@@ -497,6 +502,7 @@ function renderHome() {
 
 function renderProject() {
   if (state.room.type === 'dice') return renderDice();
+  if (state.room.type === 'poker') return renderPoker();
   const r = state.room, me = state.players.find((p) => p.uid === state.uid);
   const host = isHost();
   const myAlive = me && me.alive !== false;
@@ -1049,6 +1055,438 @@ function bindShared() {
   });
 }
 
+
+// ======================= 德州撲克（Supplier Quotation） =======================
+// 主持人的瀏覽器負責洗牌發牌（手牌寫進各自的 secrets，牌堆放主持人資料）、處理行動、比牌、分池。
+const POKER_STATUS = { lobby: '草稿', betting: '進行中', showdown: '本手結果', end: '已結案' };
+const STREETS = ['翻牌前', '翻牌', '轉牌', '河牌'];
+const sumVals = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
+const cardHtml = (c) => `<span class="card ${isRedSuit(c) ? 'red' : ''}">${cardText(c)}</span>`;
+const inHandOf = (r) => r.inHand || [];
+const canAct = (r, u) => inHandOf(r).includes(u) && !(r.folded || {})[u] && !(r.allin || {})[u];
+
+// 下一個需要行動的人：還能行動，而且這輪還沒動過或下注不夠
+function nextActor(r, fromUid) {
+  const order = r.order || [];
+  const n = order.length;
+  const start = order.indexOf(fromUid);
+  for (let k = 1; k <= n; k++) {
+    const u = order[(start + k + n) % n];
+    if (canAct(r, u) && (!(r.acted || {})[u] || ((r.bets || {})[u] || 0) < (r.currentBet || 0))) return u;
+  }
+  return null;
+}
+
+async function ensurePokerData() {
+  const r = state.room;
+  if (!state.hostData || !state.hostData.holes || state.hostData.gameId !== r.gameId || state.hostData.round !== r.round) {
+    const hd = await store.getHostData(state.code);
+    if (hd) state.hostData = hd;
+  }
+  return state.hostData || { holes: {}, deck: [] };
+}
+
+async function pokerStart() {
+  const r = state.room;
+  if (!isHost() || r.status !== 'lobby') return;
+  if (state.players.length < 2) return toast('至少要 2 位成員');
+  const order = state.players.map((p) => p.uid);
+  const stacks = Object.fromEntries(order.map((u) => [u, r.startChips || 1000]));
+  for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false });
+  await pokerNewHand({ ...r, order, stacks, round: 0, dealer: null }, {
+    order, stacks, gameId: (r.gameId || 0) + 1, result: null,
+    log: logLine(`開始：${order.length} 位成員，每人 ${r.startChips || 1000} 籌碼，盲注 ${r.sb || 10}/${r.bb || 20}`),
+  });
+}
+
+async function pokerNewHand(base, extra = {}) {
+  const order = base.order, stacks = { ...base.stacks };
+  const alive = order.filter((u) => stacks[u] > 0);
+  const dealer = base.dealer ? nextTurn(order, stacks, base.dealer) : alive[0];
+  const sbU = alive.length === 2 ? dealer : nextTurn(order, stacks, dealer);
+  const bbU = nextTurn(order, stacks, sbU);
+  const deck = newDeck();
+  const holes = {};
+  for (const u of order) {
+    holes[u] = stacks[u] > 0 ? [deck.pop(), deck.pop()] : [];
+    await store.setSecret(state.code, u, { hole: holes[u] });
+  }
+  const round = (base.round || 0) + 1;
+  const gameId = extra.gameId || base.gameId;
+  state.hostData = { holes, deck, gameId, round };
+  await store.setHostData(state.code, state.hostData);
+  const bets = {}, contrib = {}, allin = {};
+  const handLog = [];
+  const post = (u, amt, label) => {
+    const put = Math.min(amt, stacks[u]);
+    stacks[u] -= put; bets[u] = put; contrib[u] = put;
+    if (stacks[u] === 0) allin[u] = true;
+    handLog.push(`${nameOf(u)} ${label} ${put}`);
+  };
+  post(sbU, base.sb || 10, '小盲');
+  post(bbU, base.bb || 20, '大盲');
+  const r2 = {
+    ...base, ...extra, stacks, bets, contrib, allin, folded: {}, acted: {}, inHand: alive, dealer, sbU, bbU,
+    currentBet: Math.max(bets[sbU] || 0, bets[bbU] || 0), minRaise: base.bb || 20, street: 0, board: [],
+  };
+  // 翻牌前：兩人時由莊家（小盲）先動，否則大盲的下一位
+  const turn = nextActor(r2, bbU);
+  await store.updateRoom(state.code, {
+    ...extra, status: 'betting', round, dealer, sbU, bbU, stacks, bets, contrib, allin, folded: {}, acted: {},
+    inHand: alive, board: [], street: 0, currentBet: r2.currentBet, minRaise: r2.minRaise, turn,
+    seq: (base.seq || 0) + 1, turnStartedAt: Date.now(), showdown: null, handLog,
+  });
+}
+
+// 處理一個行動（真人送來的 action、機器人或逾時）
+async function pokerApply(uid, a) {
+  const r = state.room;
+  if (r.status !== 'betting' || r.turn !== uid || a.seq !== r.seq) return;
+  const stacks = { ...r.stacks }, bets = { ...r.bets }, contrib = { ...r.contrib };
+  const folded = { ...r.folded }, allin = { ...r.allin };
+  let acted = { ...r.acted };
+  let { currentBet, minRaise } = r;
+  const mine = bets[uid] || 0, stack = stacks[uid] || 0;
+  const toCall = Math.max(0, currentBet - mine);
+  const put = (amt) => { stacks[uid] -= amt; bets[uid] = mine + amt; contrib[uid] = (contrib[uid] || 0) + amt; if (stacks[uid] === 0) allin[uid] = true; };
+  let line;
+  let type = a.type;
+  if (type === 'allin') {
+    const to = mine + stack;
+    if (to > currentBet) { type = 'raise'; a = { ...a, to }; } else type = 'call';
+  }
+  if (type === 'fold') { folded[uid] = true; line = ACTION_NAMES.fold; }
+  else if (type === 'check') { if (toCall > 0) return; line = ACTION_NAMES.check; }
+  else if (type === 'call') { const amt = Math.min(toCall, stack); if (amt <= 0) return; put(amt); line = `${ACTION_NAMES.call} ${amt}${allin[uid] ? '（全下）' : ''}`; }
+  else if (type === 'raise') {
+    const to = Math.floor(a.to);
+    const allIn = to === mine + stack;
+    if (!(to > currentBet) || to - mine > stack || (to < currentBet + minRaise && !allIn)) return;
+    if (to - currentBet >= minRaise) minRaise = to - currentBet;
+    currentBet = to;
+    acted = {}; // 有人加注，其他人要重新表態
+    put(to - mine);
+    line = `${ACTION_NAMES.raise}到 ${to}${allin[uid] ? '（全下）' : ''}`;
+  } else return;
+  acted[uid] = true;
+  const handLog = [...(r.handLog || []), `${STREETS[r.street]}｜${nameOf(uid)} ${line}`];
+  const r2 = { ...r, stacks, bets, contrib, folded, allin, acted, currentBet, minRaise, handLog };
+  const contenders = inHandOf(r2).filter((u) => !folded[u]);
+  if (contenders.length === 1) return pokerFinishHand(r2, contenders[0]);
+  const next = nextActor(r2, uid);
+  if (next) {
+    await store.updateRoom(state.code, { stacks, bets, contrib, folded, allin, acted, currentBet, minRaise, handLog, turn: next, seq: r.seq + 1, turnStartedAt: Date.now() });
+  } else {
+    await pokerAdvance(r2);
+  }
+}
+
+// 一輪下注結束：發下一條街；如果最多只剩一人能動，直接把牌發完攤牌
+async function pokerAdvance(r) {
+  const hd = await ensurePokerData();
+  const deck = [...hd.deck];
+  let board = [...(r.board || [])];
+  let street = r.street;
+  const reset = { bets: {}, currentBet: 0, minRaise: r.bb || 20, acted: {} };
+  for (;;) {
+    if (street >= 3) {
+      state.hostData = { ...hd, deck };
+      await store.setHostData(state.code, state.hostData);
+      return pokerShowdown({ ...r, ...reset, board, street: 3 });
+    }
+    street += 1;
+    const n = street === 1 ? 3 : 1;
+    for (let i = 0; i < n; i++) board.push(deck.pop());
+    const r2 = { ...r, ...reset, board, street };
+    const actors = inHandOf(r2).filter((u) => canAct(r2, u));
+    if (actors.length >= 2) {
+      state.hostData = { ...hd, deck };
+      await store.setHostData(state.code, state.hostData);
+      const turn = nextActor(r2, r.dealer);
+      await store.updateRoom(state.code, {
+        ...reset, board, street, turn, seq: r.seq + 1, turnStartedAt: Date.now(),
+        stacks: r.stacks, contrib: r.contrib, folded: r.folded, allin: r.allin, handLog: r.handLog,
+      });
+      return;
+    }
+  }
+}
+
+async function pokerShowdown(r) {
+  const hd = await ensurePokerData();
+  const contenders = inHandOf(r).filter((u) => !r.folded[u]);
+  const scoreOf = Object.fromEntries(contenders.map((u) => [u, evaluate([...hd.holes[u], ...r.board])]));
+  const pots = buildPots(r.contrib, r.folded);
+  const won = {};
+  const order = r.order;
+  // 除不盡的籌碼給莊家左手邊最近的贏家
+  const seatAfterDealer = (u) => (order.indexOf(u) - order.indexOf(r.dealer) + order.length) % order.length || order.length;
+  for (const pot of pots) {
+    let best = null, winners = [];
+    for (const u of pot.eligible) {
+      const c = best ? compareHands(scoreOf[u], best) : 1;
+      if (c > 0) { best = scoreOf[u]; winners = [u]; } else if (c === 0) winners.push(u);
+    }
+    winners.sort((a, b) => seatAfterDealer(a) - seatAfterDealer(b));
+    const share = Math.floor(pot.amount / winners.length);
+    winners.forEach((u, i) => { won[u] = (won[u] || 0) + share + (i === 0 ? pot.amount - share * winners.length : 0); });
+  }
+  const stacks = { ...r.stacks };
+  for (const [u, amt] of Object.entries(won)) stacks[u] += amt;
+  const rows = contenders.map((u) => ({ uid: u, name: nameOf(u), hole: hd.holes[u], hand: HAND_NAMES[scoreOf[u][0]], won: won[u] || 0 }));
+  const winText = Object.entries(won).map(([u, a]) => `${nameOf(u)} +${a}`).join('、');
+  await pokerEndHand(r, stacks, { rows, board: r.board, pot: sumVals(r.contrib), opened: true }, `Q-${pad3(r.round)} 攤牌：${winText}`);
+}
+
+// 其他人都棄牌：剩下的人直接拿走全部，不開牌
+async function pokerFinishHand(r, winner) {
+  const pot = sumVals(r.contrib);
+  const stacks = { ...r.stacks, [winner]: r.stacks[winner] + pot };
+  await pokerEndHand(r, stacks, { rows: [{ uid: winner, name: nameOf(winner), hole: [], hand: '其他人棄牌', won: pot }], board: r.board || [], pot, opened: false },
+    `Q-${pad3(r.round)} 其他人棄牌：${nameOf(winner)} +${pot}`);
+}
+
+async function pokerEndHand(r, stacks, showdown, line) {
+  const alive = r.order.filter((u) => stacks[u] > 0);
+  const common = { stacks, showdown, bets: {}, turn: null, seq: r.seq + 1, folded: r.folded, contrib: r.contrib, allin: r.allin, handLog: r.handLog, board: showdown.board };
+  if (alive.length <= 1) {
+    const w = alive[0];
+    const scores = { ...(r.scores || {}) };
+    for (const u of r.order) {
+      const prev = scores[u] || { points: 0, wins: 0, games: 0 };
+      scores[u] = { name: nameOf(u), points: prev.points + (u === w ? 3 : 0), wins: prev.wins + (u === w ? 1 : 0), games: prev.games + 1 };
+    }
+    await store.updateRoom(state.code, { ...common, status: 'end', scores, result: { winner: w, winnerName: nameOf(w) }, log: logLine(`${line}；${nameOf(w)} 贏得所有籌碼`) });
+  } else {
+    await store.updateRoom(state.code, { ...common, status: 'showdown', log: logLine(line) });
+  }
+}
+
+async function pokerNextHand() {
+  const r = state.room;
+  if (!isHost() || r.status !== 'showdown') return;
+  await pokerNewHand(r);
+}
+
+async function pokerReset() {
+  if (!isHost()) return;
+  for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false });
+  await store.updateRoom(state.code, {
+    status: 'lobby', round: 0, order: [], stacks: {}, inHand: [], bets: {}, contrib: {}, folded: {}, allin: {}, acted: {},
+    board: [], turn: null, showdown: null, result: null, handLog: [], log: logLine('專案重新開立，等待成員加入'),
+  });
+}
+
+async function pokerBotAct(uid, seq) {
+  const r = state.room;
+  if (!isHost() || r.status !== 'betting' || r.turn !== uid || r.seq !== seq) return;
+  const hd = await ensurePokerData();
+  const mine = r.bets[uid] || 0, stack = r.stacks[uid] || 0;
+  const d = botAction({
+    hole: hd.holes[uid] || [], board: r.board || [], opponents: inHandOf(r).filter((u) => !r.folded[u] && u !== uid).length,
+    pot: sumVals(r.contrib), toCall: Math.max(0, r.currentBet - mine), minRaiseTo: r.currentBet + r.minRaise,
+    maxTo: mine + stack, currentBet: r.currentBet, bb: r.bb || 20,
+  });
+  let act = d;
+  if (d.type === 'raise' && d.to >= mine + stack) act = { type: 'allin' };
+  if (d.type === 'raise' && r.currentBet + r.minRaise > mine + stack) act = { type: 'call' };
+  if (act.type === 'call' && r.currentBet - mine <= 0) act = { type: 'check' };
+  await pokerApply(uid, { ...act, seq });
+}
+
+function pokerAutomation() {
+  const r = state.room;
+  state.botTimers = state.botTimers || {};
+  if (r.status === 'betting') {
+    const tag = `${r.gameId}-${r.seq}`;
+    if (!r.turn) { // 開局後沒人能動（例如兩人都被盲注逼到全下）
+      if (!state.botTimers[`p-adv-${tag}`]) state.botTimers[`p-adv-${tag}`] = setTimeout(() => guardBot(() => pokerAdvance(state.room)), 1500);
+      return;
+    }
+    const tp = state.players.find((p) => p.uid === r.turn);
+    if (tp && isBot(tp)) { scheduleBot(`p-${tag}`, () => pokerBotAct(tp.uid, r.seq)); return; }
+    const a = tp && tp.action;
+    if (a && a.seq === r.seq && state.pokerApplied !== tag) { state.pokerApplied = tag; return pokerApply(tp.uid, a); }
+    // 超時：能過牌就過牌，否則棄牌
+    const left = (r.turnSec || 60) * 1000 - (Date.now() - (r.turnStartedAt || Date.now()));
+    if (!state.botTimers[`p-to-${tag}`]) {
+      state.botTimers[`p-to-${tag}`] = setTimeout(() => guardBot(async () => {
+        const cur = state.room;
+        if (cur.seq !== r.seq || cur.turn !== r.turn) return;
+        const type = (cur.bets[cur.turn] || 0) >= cur.currentBet ? 'check' : 'fold';
+        await pokerApply(cur.turn, { type, seq: cur.seq });
+      }), Math.max(0, left) + 500);
+    }
+    return;
+  }
+  if (r.status === 'showdown') {
+    const tag = `p-next-${r.gameId}-${r.round}`;
+    if (!state.botTimers[tag]) state.botTimers[tag] = setTimeout(() => guardBot(pokerNextHand), 9000);
+  }
+}
+
+async function pokerSubmit(type) {
+  const r = state.room;
+  if (r.status !== 'betting' || r.turn !== state.uid) return;
+  const a = { seq: r.seq, type };
+  if (type === 'raise') {
+    const to = Math.floor(Number($('#raiseTo').value));
+    const mine = r.bets[state.uid] || 0, stack = r.stacks[state.uid] || 0;
+    if (to >= mine + stack) a.type = 'allin';
+    else if (!(to >= r.currentBet + r.minRaise)) return toast(`加注至少要到 ${r.currentBet + r.minRaise}`);
+    else a.to = to;
+  }
+  await store.setPlayer(state.code, state.uid, { action: a });
+}
+
+function renderPoker() {
+  const r = state.room, me = state.players.find((p) => p.uid === state.uid);
+  const host = isHost();
+  const actions = [];
+  if (host && r.status === 'lobby') {
+    actions.push(['pstart', '開始', state.players.length < 2]);
+    actions.push(['addbot', '新增機器人', state.players.filter(isBot).length >= MAX_BOTS]);
+    if (state.players.some(isBot)) actions.push(['rmbot', '移除機器人']);
+  }
+  if (host && r.status === 'showdown') actions.push(['pnext', '下一手']);
+  if (host && r.status === 'end') actions.push(['preset', '重新開立專案']);
+  actions.push(['invite', '複製邀請連結']);
+  actions.push(['leave', '關閉專案']);
+  const menu = `<span class="actmenu"><button class="btn sm" id="actbtn">動作 ▾</button>
+    <span class="menu" id="menu" hidden>${actions.map(([id, t, dis]) => `<button data-act="${id}" ${dis ? 'disabled' : ''}>${t}</button>`).join('')}</span></span>`;
+  const title = `${menu}${ICON.doc}<span class="obj-title">Supplier Quotation - PRJ-${esc(state.code)}${r.round ? ` / Q-${pad3(r.round)}` : ''}</span>
+    <span class="state">${POKER_STATUS[r.status] || r.status}</span>`;
+  let html = chrome(['產品', '採購管理', `PRJ-${esc(state.code)}`], title,
+    [['詳細資訊', false], ['報價計劃', false], ['流程', state.tab !== 'records', 'flow'], ['記錄', state.tab === 'records', 'records'], ['供應商清單', false], ['採購設定', false]]);
+  if (state.tab === 'records') { renderRecords(html); return; }
+  html += '<div class="sublinks"><a href="#sec-board">公共牌</a> | <a href="#sec-members">成員</a> | <a href="#sec-hand">本手紀錄</a> | <a href="#sec-rules">規則速查</a></div>';
+  if (!me && state.playersLoaded) {
+    html += `<div class="notice warn joinbar">您尚未加入此專案。
+      <input id="joinName" maxlength="20" placeholder="輸入您的名字" autocomplete="off" value="${esc(loadLocal('name'))}">
+      <button class="btn" id="joinBtn">加入專案</button>
+      <span class="muted">${r.status === 'lobby' ? '' : '進行中，加入後列為候補，下一局參加。'}</span></div>`;
+  }
+  const pot = sumVals(r.contrib);
+  if (r.status === 'lobby') {
+    html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 2 位）。${host ? '成員到齊後，請從「動作」選單開始。' : '請等候管理員開始。'}
+      ${host ? `<br>邀請連結：<a id="invitelink">${esc(inviteUrl())}</a>　<button class="btn xs" id="copyinvite">複製</button>` : ''}</div>`;
+    if (host) {
+      const blinds = [[5, 10], [10, 20], [25, 50]];
+      html += `<div class="notice settings">
+        <label>初始籌碼：<select id="pChips">${[500, 1000, 2000].map((n) => `<option value="${n}" ${n === (r.startChips || 1000) ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label>盲注：<select id="pBlinds">${blinds.map(([a, b]) => `<option value="${a}/${b}" ${b === (r.bb || 20) ? 'selected' : ''}>${a} / ${b}</option>`).join('')}</select></label>
+        <label>每次行動時限：<select id="pTime">${[30, 60, 90].map((n) => `<option value="${n}" ${n === (r.turnSec || 60) ? 'selected' : ''}>${n} 秒</option>`).join('')}</select></label>
+        <span class="muted">超時自動過牌（不能過牌就棄牌）</span></div>`;
+    }
+  }
+  if (r.status === 'betting') {
+    const mine = (r.bets || {})[state.uid] || 0, stack = (r.stacks || {})[state.uid] || 0;
+    const toCall = Math.max(0, r.currentBet - mine);
+    const left = Math.max(0, Math.ceil(((r.turnSec || 60) * 1000 - (Date.now() - (r.turnStartedAt || Date.now()))) / 1000));
+    if (r.turn === state.uid) {
+      const minTo = r.currentBet + r.minRaise, maxTo = mine + stack;
+      html += `<div class="notice warn bidbar"><b>輪到您行動</b>（${STREETS[r.street]}）。底池 ${pot}，${toCall ? `需跟注 ${Math.min(toCall, stack)}` : '目前不用補注'}。您的籌碼 ${stack}。<span id="countdown" class="muted">剩 ${left} 秒</span><br>
+        <button class="btn" id="pFold">${ACTION_NAMES.fold}</button>
+        ${toCall ? `<button class="btn" id="pCall">${ACTION_NAMES.call} ${Math.min(toCall, stack)}</button>` : `<button class="btn" id="pCheck">${ACTION_NAMES.check}</button>`}
+        ${maxTo > r.currentBet && minTo <= maxTo ? `<label>${ACTION_NAMES.raise}到 <input id="raiseTo" type="number" min="${minTo}" max="${maxTo}" step="${r.bb || 20}" value="${minTo}"></label><button class="btn" id="pRaise">${ACTION_NAMES.raise}</button>` : ''}
+        <button class="btn" id="pAllin">${ACTION_NAMES.allin}（${stack}）</button></div>`;
+    } else {
+      html += `<div class="notice">Q-${pad3(r.round)} ${STREETS[r.street]}：等待 <b>${esc(nameOf(r.turn))}</b> 行動。底池 ${pot}。<span id="countdown" class="muted">剩 ${left} 秒</span></div>`;
+    }
+  }
+  if ((r.status === 'showdown' || r.status === 'end') && r.showdown) {
+    const sd = r.showdown;
+    html += `<div class="notice ok"><b>本手結果：</b>${sd.rows.filter((x) => x.won).map((x) => `${esc(x.name)} 贏得 ${x.won}`).join('、')}（底池 ${sd.pot}）
+      ${r.status === 'showdown' ? '<span class="muted">（數秒後自動開始下一手）</span>' : ''}</div>`;
+    if (r.status === 'end' && r.result) html += `<div class="notice ok"><b>結案：${esc(r.result.winnerName)} 贏得所有籌碼</b>（績效 +3）　<a data-tab="records">查看累計績效 ›</a></div>`;
+    if (sd.opened) {
+      const rows = sd.rows.map((x) => `<tr><td class="cb"><input type="checkbox" tabindex="-1"></td><td>${ICON.user}${esc(x.name)}</td><td>${x.hole.map(cardHtml).join(' ')}</td>
+        <td>${esc(x.hand)}</td><td>${x.won ? `<b>+${x.won}</b>` : ''}</td></tr>`).join('');
+      html += section('攤牌明細', '', sd.rows.length, `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th>
+        <th>成員</th><th>手牌</th><th>牌型</th><th>贏得</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+    }
+  }
+
+  // 公共牌與我的手牌
+  if (r.status !== 'lobby') {
+    const board = r.board || [];
+    const slots = Array.from({ length: 5 }, (_, i) => (board[i] !== undefined ? cardHtml(board[i]) : '<span class="card empty">—</span>')).join(' ');
+    const hole = (state.secret && state.secret.hole) || [];
+    let myRow = '';
+    if (hole.length && r.status === 'betting' && inHandOf(r).includes(state.uid)) {
+      const shown = state.revealed ? hole.map(cardHtml).join(' ') : '<span class="card empty">●</span> <span class="card empty">●</span>';
+      const best = state.revealed && board.length >= 3 ? `　目前牌型：<b>${HAND_NAMES[evaluate([...hole, ...board])[0]]}</b>` : '';
+      myRow = `<tr><td>我的手牌</td><td>${shown} <button class="btn xs" id="peek">按住檢視</button>${best}${(r.folded || {})[state.uid] ? '　<span class="muted">（已棄牌）</span>' : ''}</td></tr>`;
+    }
+    html += `<div id="sec-board">` + section('公共牌', '', board.length, `<div class="grid-wrap"><table class="grid"><tbody>
+      <tr><td style="width:7em">公共牌</td><td>${slots}</td></tr>${myRow}
+      <tr><td>底池</td><td><b>${pot}</b>${r.status === 'betting' ? `　目前下注額 ${r.currentBet}` : ''}</td></tr></tbody></table></div>`) + '</div>';
+  }
+
+  // 成員
+  const order = r.order && r.order.length ? r.order : state.players.map((p) => p.uid);
+  const known = new Set(order);
+  const list = order.map((u) => state.players.find((p) => p.uid === u) || { uid: u, name: nameOf(u) }).concat(state.players.filter((p) => !known.has(p.uid)));
+  const memberRows = list.map((p) => {
+    const u = p.uid, inGame = r.status !== 'lobby' && known.has(u);
+    const stack = r.status === 'lobby' ? (r.startChips || 1000) : (r.stacks || {})[u] || 0;
+    const tags = [u === r.dealer ? '莊' : '', u === r.sbU ? '小盲' : '', u === r.bbU ? '大盲' : ''].filter(Boolean).join('・');
+    let st = '待命';
+    if (r.status !== 'lobby') {
+      if (!inGame) st = '候補（下一局）';
+      else if (stack === 0 && !(r.allin || {})[u]) st = '已出局';
+      else if (!inHandOf(r).includes(u)) st = '已出局';
+      else if ((r.folded || {})[u]) st = ACTION_NAMES.fold;
+      else if ((r.allin || {})[u]) st = ACTION_NAMES.allin;
+      else if (r.status === 'betting' && r.turn === u) st = '行動中';
+      else st = '進行中';
+    }
+    const rm = host && r.status === 'lobby' && u !== r.host ? `<button class="btn xs" data-remove="${esc(u)}">移除</button>` : '';
+    return `<tr class="${st === '已出局' || st === ACTION_NAMES.fold ? 'off' : ''} ${r.status === 'betting' && r.turn === u ? 'turn' : ''}"><td class="cb"><input type="checkbox" tabindex="-1"></td>
+      <td class="ic">${ICON.user}</td><td>${esc(p.name)}${u === r.host ? '（管理員）' : ''}${u.startsWith('bot-') ? '（系統帳號）' : ''}${tags && r.status !== 'lobby' ? `　<span class="tag">${tags}</span>` : ''}</td>
+      <td>${inGame || r.status === 'lobby' ? stack : '—'}</td><td>${r.status === 'betting' ? (r.bets || {})[u] || '' : ''}</td><td>${st}</td><td class="muted">${u === state.uid ? '本人' : rm}</td></tr>`;
+  }).join('');
+  html += `<div id="sec-members">` + section('成員', '', list.length, `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th><th class="ic"></th>
+    <th>成員</th><th>籌碼</th><th>本輪下注</th><th>狀態</th><th>備註</th></tr></thead><tbody>${memberRows}</tbody></table></div>`) + '</div>';
+
+  if (r.status !== 'lobby') {
+    const hl = (r.handLog || []).slice().reverse().map((t) => `<tr><td>${esc(t)}</td></tr>`).join('');
+    html += `<div id="sec-hand">` + section(`本手紀錄 Q-${pad3(r.round)}`, '', (r.handLog || []).length, `<div class="grid-wrap"><table class="grid"><tbody>${hl || '<tr><td class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
+  }
+  html += `<div id="sec-rules">` + section('規則速查', '', HAND_NAMES.length, `<div class="grid-wrap"><table class="grid"><tbody>
+    <tr><td style="width:9em">牌型（大→小）</td><td>${HAND_NAMES.slice().reverse().join(' ＞ ')}</td></tr>
+    <tr><td>流程</td><td>每人 2 張手牌；翻牌前、翻牌（3 張）、轉牌（1 張）、河牌（1 張）共四輪下注；最後用 2 張手牌＋5 張公共牌挑最好的 5 張比大小</td></tr>
+    <tr><td>行動</td><td>${ACTION_NAMES.fold}＝放棄這手；${ACTION_NAMES.check}＝不加碼（沒人下注時）；${ACTION_NAMES.call}＝補到目前下注額；${ACTION_NAMES.raise}＝提高下注額；${ACTION_NAMES.allin}＝押上全部籌碼</td></tr>
+    </tbody></table></div>`) + '</div>';
+  const log = (r.log || []).slice().reverse().map((l) => `<tr><td class="nowrap">${fmtTime(l.t)}</td><td>${esc(l.text)}</td></tr>`).join('');
+  html += `<div id="sec-log">` + section('路由/處理記錄', '', (r.log || []).length, `<div class="grid-wrap"><table class="grid"><thead><tr><th style="width:13em">時間</th><th>內容</th></tr></thead>
+    <tbody>${log || '<tr><td colspan="2" class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
+
+  const keepRaise = $('#raiseTo') ? $('#raiseTo').value : null;
+  $('#main').innerHTML = html;
+  bindShared();
+  if (keepRaise && $('#raiseTo')) $('#raiseTo').value = keepRaise;
+  const on = (id, fn) => { const el = $(id); if (el) el.onclick = () => guard(fn); };
+  on('#pFold', () => pokerSubmit('fold'));
+  on('#pCheck', () => pokerSubmit('check'));
+  on('#pCall', () => pokerSubmit('call'));
+  on('#pRaise', () => pokerSubmit('raise'));
+  on('#pAllin', () => pokerSubmit('allin'));
+  const sel = (id, fn) => { const el = $(id); if (el) el.onchange = () => guard(() => fn(el.value)); };
+  sel('#pChips', (v) => store.updateRoom(state.code, { startChips: Number(v) }));
+  sel('#pBlinds', (v) => { const [a, b] = v.split('/').map(Number); return store.updateRoom(state.code, { sb: a, bb: b }); });
+  sel('#pTime', (v) => store.updateRoom(state.code, { turnSec: Number(v) }));
+}
+
+// 倒數秒數每秒更新（只改文字，不重畫整頁）
+setInterval(() => {
+  const el = document.getElementById('countdown');
+  const r = state.room;
+  if (!el || !r || r.status !== 'betting') return;
+  const left = Math.max(0, Math.ceil(((r.turnSec || 60) * 1000 - (Date.now() - (r.turnStartedAt || Date.now()))) / 1000));
+  el.textContent = `剩 ${left} 秒`;
+}, 1000);
+
 // ---------------- 聊天室（討論區） ----------------
 function renderChat() {
   const box = $('#chat');
@@ -1092,7 +1530,8 @@ $('#chat-toggle').onclick = () => { toggleSection('討論區'); renderChat(); };
 
 const ACTS = { invite: () => copyInvite(), deal: () => hostDeal(), startvote: () => hostStartVote(), reset: () => hostReset(),
   addbot: () => hostAddBot(), rmbot: () => hostRemoveBot(), leave: async () => leave(),
-  dstart: () => diceStart(), dnext: () => diceNext(), dreset: () => diceReset() };
+  dstart: () => diceStart(), dnext: () => diceNext(), dreset: () => diceReset(),
+  pstart: () => pokerStart(), pnext: () => pokerNextHand(), preset: () => pokerReset() };
 
 // 記錄頁籤：累計績效（同一個專案連續玩的每一局）
 function renderRecords(head) {
