@@ -17,6 +17,7 @@ const ecn = (n) => `ECN-${String(n).padStart(3, '0')}`;
 const STATUS_TEXT = { lobby: '草稿', describe: '設計審查中', vote: '簽核中', end: '已結案' };
 
 const state = {
+  tab: 'flow',
   uid: null, code: null, room: null, players: [], secret: null,
   revealed: false, unsub: [], tallying: null, busy: false, chat: [], collapsed: {},
 };
@@ -28,7 +29,7 @@ function loadLocal(k) { try { return localStorage.getItem('plm:' + k) || ''; } c
 // ---------------- 進出房間 ----------------
 function leave() {
   state.unsub.forEach((u) => u());
-  Object.assign(state, { code: null, room: null, players: [], secret: null, unsub: [], revealed: false, chat: [] });
+  Object.assign(state, { code: null, room: null, players: [], secret: null, unsub: [], revealed: false, chat: [], tab: 'flow' });
   saveLocal('room', '');
   history.replaceState(null, '', location.pathname + location.search);
   render();
@@ -241,6 +242,17 @@ async function hostAutomationStep() {
 
   const votes = Object.fromEntries(voted.map((p) => [p.uid, p.vote]));
   const res = tally(votes, alive.map((p) => p.uid));
+  // 投中臥底或白板的人加 1 分。先記在只有主持人讀得到的資料，遊戲結束才併入公開分數，避免洩漏身分
+  const hdv = await store.getHostData(state.code);
+  if (hdv && hdv.roles) {
+    const bonus = { ...(hdv.bonus || {}) };
+    for (const [voter, target] of Object.entries(votes)) {
+      const role = hdv.roles[target];
+      if (role && role !== 'civilian') bonus[voter] = (bonus[voter] || 0) + 1;
+    }
+    await store.setHostData(state.code, { ...hdv, bonus });
+    state.hostData = { ...hdv, bonus, gameId: r.gameId };
+  }
   if (!res.out) {
     const none = res.tie.length === 0; // 全部棄權
     await store.updateRoom(state.code, {
@@ -255,9 +267,21 @@ async function hostAutomationStep() {
   const w = winner(hd.roles, stillAlive);
   const outName = nameOf(res.out);
   if (w) {
+    // 計分：平民方贏每人 +1；臥底方（臥底＋白板）贏每人 +3；再加上投中臥底／白板的次數
+    const scores = { ...(r.scores || {}) };
+    const delta = [];
+    for (const [uid, role] of Object.entries(hd.roles)) {
+      const side = role === 'civilian' ? 'civilian' : 'undercover';
+      const win = side === w;
+      const pts = (win ? (side === 'civilian' ? 1 : 3) : 0) + ((hd.bonus || {})[uid] || 0);
+      const prev = scores[uid] || { points: 0, wins: 0, games: 0 };
+      scores[uid] = { name: nameOf(uid), points: prev.points + pts, wins: prev.wins + (win ? 1 : 0), games: prev.games + 1 };
+      delta.push({ name: nameOf(uid), pts });
+    }
     await store.updateRoom(state.code, {
-      status: 'end', lastOut: { uid: res.out, name: outName }, tie: [],
+      status: 'end', lastOut: { uid: res.out, name: outName }, tie: [], scores,
       result: {
+        delta,
         winner: w, civilian: hd.civilian, undercover: hd.undercover,
         undercovers: Object.keys(hd.roles).filter((u) => hd.roles[u] === 'undercover').map(nameOf),
         blanks: Object.keys(hd.roles).filter((u) => hd.roles[u] === 'blank').map(nameOf),
@@ -425,8 +449,9 @@ function toggleSection(title) {
 function chrome(crumbs, title, tabs) {
   $('#crumb').innerHTML = crumbs.map((c) => `<span>${c}</span>`).join('');
   $('#username').textContent = loadLocal('name') || '訪客';
+  // tabs: [標題, 是否目前頁籤, 可切換的頁籤代號（沒有就是鎖住的假頁籤）]
   return `<div class="title-row">${title}</div>
-    <div class="tabs">${tabs.map(([t, on]) => `<span class="tab ${on ? 'on' : ''}" ${on ? '' : 'data-locked'}>${t}</span>`).join('')}</div>`;
+    <div class="tabs">${tabs.map(([t, on, id]) => `<span class="tab ${on ? 'on' : ''}" ${on ? '' : id ? `data-tab="${id}"` : 'data-locked'}>${t}</span>`).join('')}</div>`;
 }
 
 function renderHome() {
@@ -489,7 +514,9 @@ function renderProject() {
     <span class="state">${STATUS_TEXT[r.status] || r.status}</span>`;
 
   let html = chrome(['產品', '專案', `PRJ-${esc(state.code)}`], title,
-    [['詳細資訊', false], ['執行計劃', false], ['流程', true], ['記錄', false], ['變更清單', false], ['受影響物件', false], ['簽核設定', false]]);
+    [['詳細資訊', false], ['執行計劃', false], ['流程', state.tab !== 'records', 'flow'], ['記錄', state.tab === 'records', 'records'],
+      ['變更清單', false], ['受影響物件', false], ['簽核設定', false]]);
+  if (state.tab === 'records') { renderRecords(html); return; }
   html += '<div class="sublinks"><a href="#sec-members">成員</a> | <a href="#sec-tasks">變更流程任務</a> | <a href="#sec-log">路由/處理記錄</a></div>';
 
   // 通知列
@@ -539,7 +566,7 @@ function renderProject() {
     const civWin = r.result.winner === 'civilian';
     html += `<div class="notice ${civWin ? 'ok' : 'warn'}"><b>結案報告：${civWin ? '審查通過（平民勝）' : '異常件流出（臥底勝）'}</b>　
       標準件：<b>${esc(r.result.civilian)}</b>　異常件：<b>${esc(r.result.undercover)}</b>　
-      異常件負責人：<b>${r.result.undercovers.map(esc).join('、')}</b>${(r.result.blanks || []).length ? `　規格待定（白板）：<b>${r.result.blanks.map(esc).join('、')}</b>` : ''}</div>`;
+      異常件負責人：<b>${r.result.undercovers.map(esc).join('、')}</b>${(r.result.blanks || []).length ? `　規格待定（白板）：<b>${r.result.blanks.map(esc).join('、')}</b>` : ''}${(r.result.delta || []).length ? `<br>本局績效：${r.result.delta.slice().sort((a, b) => b.pts - a.pts).map((d) => `${esc(d.name)} +${d.pts}`).join('、')}　<a data-tab="records">查看累計績效 ›</a>` : ''}</div>`;
   }
 
   // 成員（樹狀）
@@ -624,6 +651,7 @@ function renderProject() {
   const refocus = ae && ae.id && ae.tagName === 'INPUT' && $('#main').contains(ae) ? { id: ae.id, pos: ae.selectionStart || 0 } : null;
   $('#main').innerHTML = html;
   bindLocked();
+  bindTabs();
   document.querySelectorAll('[data-collapse]').forEach((b) => {
     b.onclick = () => { toggleSection(b.dataset.collapse); render(); };
   });
@@ -673,7 +701,7 @@ function renderProject() {
     if (el && el.id !== 'note') { el.focus(); try { el.setSelectionRange(refocus.pos, refocus.pos); } catch { /* select 沒有游標 */ } }
   }
   $('#actbtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
-  const acts = { invite: copyInvite, deal: hostDeal, startvote: hostStartVote, reset: hostReset, addbot: hostAddBot, rmbot: hostRemoveBot, leave: async () => leave() };
+  const acts = ACTS;
   document.querySelectorAll('[data-act]').forEach((b) => {
     b.onclick = () => { $('#menu').hidden = true; guard(acts[b.dataset.act]); };
   });
@@ -719,6 +747,48 @@ async function sendChat() {
 $('#chat-send').onclick = sendChat;
 $('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendChat(); });
 $('#chat-toggle').onclick = () => { toggleSection('討論區'); renderChat(); };
+
+const ACTS = { invite: () => copyInvite(), deal: () => hostDeal(), startvote: () => hostStartVote(), reset: () => hostReset(),
+  addbot: () => hostAddBot(), rmbot: () => hostRemoveBot(), leave: async () => leave() };
+
+// 記錄頁籤：累計績效（同一個專案連續玩的每一局）
+function renderRecords(head) {
+  const r = state.room;
+  const rows = Object.entries(r.scores || {}).map(([uid, v]) => ({ uid, ...v }))
+    .sort((a, b) => b.points - a.points || b.wins - a.wins || a.games - b.games);
+  let rank = 0, prevKey = '';
+  const body = rows.map((v, i) => {
+    const key = `${v.points}-${v.wins}`;
+    if (key !== prevKey) { rank = i + 1; prevKey = key; }
+    const rate = v.games ? Math.round((v.wins / v.games) * 100) : 0;
+    return `<tr class="${v.uid === state.uid ? 'turn' : ''}"><td class="cb"><input type="checkbox" tabindex="-1"></td><td>${rank}</td>
+      <td>${ICON.user}${esc(v.name)}${v.uid === state.uid ? '（本人）' : ''}</td><td><b>${v.points}</b></td><td>${v.wins}</td><td>${v.games}</td><td>${rate}%</td></tr>`;
+  }).join('');
+  const html = head + '<div class="sublinks"><a>績效統計</a> | <a>計分說明</a></div>'
+    + section('績效統計', '', rows.length, `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th>
+      <th style="width:4em">排名</th><th>成員</th><th>績效分數</th><th>通過件數</th><th>參與件數</th><th>通過率</th></tr></thead>
+      <tbody>${body || '<tr><td></td><td colspan="6" class="muted">尚無結案紀錄，完成一局後會出現在這裡</td></tr>'}</tbody></table></div>`)
+    + section('計分說明', '', 3, `<div class="grid-wrap"><table class="grid"><tbody>
+      <tr><td>標準件方（平民）審查通過</td><td>每人 +1</td></tr>
+      <tr><td>異常件方（臥底＋白板）流出成功</td><td>每人 +3</td></tr>
+      <tr><td>簽核時駁回到異常件負責人或規格待定成員</td><td>每次 +1</td></tr>
+      </tbody></table></div>`);
+  $('#main').innerHTML = html;
+  bindLocked();
+  bindTabs();
+  document.querySelectorAll('[data-collapse]').forEach((b) => {
+    b.onclick = () => { toggleSection(b.dataset.collapse); render(); };
+  });
+  $('#actbtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
+  document.querySelectorAll('[data-act]').forEach((b) => {
+    b.onclick = () => { $('#menu').hidden = true; guard(ACTS[b.dataset.act]); };
+  });
+}
+function bindTabs() {
+  document.querySelectorAll('#main [data-tab]').forEach((el) => {
+    el.onclick = () => { state.tab = el.dataset.tab; render(); };
+  });
+}
 
 function bindLocked() {
   document.querySelectorAll('#main [data-locked]').forEach((el) => {
