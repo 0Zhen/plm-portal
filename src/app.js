@@ -1402,7 +1402,7 @@ function renderPoker() {
   let html = chrome(['產品', '採購管理', `PRJ-${esc(state.code)}`], title,
     [['詳細資訊', false], ['報價計劃', false], ['流程', state.tab !== 'records', 'flow'], ['記錄', state.tab === 'records', 'records'], ['供應商清單', false], ['採購設定', false]]);
   if (state.tab === 'records') { renderRecords(html); return; }
-  html += '<div class="sublinks"><a href="#sec-board">公共牌</a> | <a href="#sec-members">成員</a> | <a href="#sec-hand">本手紀錄</a> | <a href="#sec-rules">規則速查</a></div>';
+  html += '<div class="sublinks"><a href="#sec-board">公共牌</a> | <a href="#sec-members">成員</a> | <a href="#sec-hand">本手紀錄</a></div>';
   if (!me && state.playersLoaded) {
     html += `<div class="notice warn joinbar">您尚未加入此專案。
       <input id="joinName" maxlength="20" placeholder="輸入您的名字" autocomplete="off" value="${esc(loadLocal('name'))}">
@@ -1500,11 +1500,6 @@ function renderPoker() {
     const hl = (r.handLog || []).slice().reverse().map((t) => `<tr><td>${esc(t)}</td></tr>`).join('');
     html += `<div id="sec-hand">` + section(`本手紀錄 Q-${pad3(r.round)}`, '', (r.handLog || []).length, `<div class="grid-wrap"><table class="grid"><tbody>${hl || '<tr><td class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
   }
-  html += `<div id="sec-rules">` + section('規則速查', '', HAND_NAMES.length, `<div class="grid-wrap"><table class="grid"><tbody>
-    <tr><td style="width:9em">牌型（大→小）</td><td>${HAND_NAMES.slice().reverse().join(' ＞ ')}</td></tr>
-    <tr><td>流程</td><td>每人 2 張手牌；翻牌前、翻牌（3 張）、轉牌（1 張）、河牌（1 張）共四輪下注；最後用 2 張手牌＋5 張公共牌挑最好的 5 張比大小</td></tr>
-    <tr><td>行動</td><td>${ACTION_NAMES.fold}＝放棄這手；${ACTION_NAMES.check}＝不加碼（沒人下注時）；${ACTION_NAMES.call}＝補到目前下注額；${ACTION_NAMES.raise}＝提高下注額；${ACTION_NAMES.allin}＝押上全部籌碼</td></tr>
-    </tbody></table></div>`) + '</div>';
   const log = (r.log || []).slice().reverse().map((l) => `<tr><td class="nowrap">${fmtTime(l.t)}</td><td>${esc(l.text)}</td></tr>`).join('');
   html += `<div id="sec-log">` + section('路由/處理記錄', '', (r.log || []).length, `<div class="grid-wrap"><table class="grid"><thead><tr><th style="width:13em">時間</th><th>內容</th></tr></thead>
     <tbody>${log || '<tr><td colspan="2" class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
@@ -1539,6 +1534,7 @@ function renderChat() {
   const box = $('#chat');
   const show = !!(state.code && state.room);
   box.hidden = !show;
+  document.querySelector('.content').classList.toggle('has-chat', show);
   if (!show) return;
   const closed = !!state.collapsed['討論區'];
   $('#chat-toggle').textContent = closed ? '⊞' : '⊟';

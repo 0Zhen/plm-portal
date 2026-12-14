@@ -41,6 +41,13 @@
   .strip { background: var(--strip); color: #ddd; writing-mode: vertical-rl; text-align: center; padding-top: 10px; font-size: 12px; letter-spacing: .1em; }
   .strip i { display: inline-block; width: 18px; height: 18px; background: #e8851a; margin-bottom: 10px; }
   .content { padding: 8px 10px 40px; min-width: 0; }
+  #main { min-width: 0; }
+  /* 寬螢幕：遊戲在左、討論區在右側固定欄，捲動時討論區留在畫面上 */
+  @media (min-width: 1100px) {
+    .content.has-chat { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 0 14px; align-items: start; }
+    .content.has-chat #chat { position: sticky; top: 8px; margin: 2px 0 0; }
+    .content.has-chat .chat-list-wrap { max-height: calc(100vh - 220px); min-height: 240px; }
+  }
 
   /* 物件標題與頁籤 */
   .title-row { display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; flex-wrap: wrap; }
