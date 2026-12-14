@@ -31,9 +31,9 @@ service cloud.firestore {
           && roomData(code).status == 'lobby'
           && request.resource.data.keys().hasOnly(['name', 'joinedAt', 'alive', 'pending', 'vote', 'voteRound', 'bot'])
           && request.resource.data.name is string && request.resource.data.name.size() <= 20;
-        // 本人：改名字、投票；主持人：改存活與清票
+        // 本人：改名字、投票、送出申報（action）；主持人：改存活與清票
         allow update: if signedIn() && (
-          (request.auth.uid == uid && onlyKeys(['name', 'vote', 'voteRound', 'votedAt', 'notes', 'notedAt'])
+          (request.auth.uid == uid && onlyKeys(['name', 'vote', 'voteRound', 'votedAt', 'notes', 'notedAt', 'action'])
             && (!('name' in request.resource.data) || request.resource.data.name.size() <= 20))
           || (isHost(code) && onlyKeys(['alive', 'pending', 'vote', 'voteRound']))
           // 主持人代替機器人寫描述與投票

@@ -4,6 +4,7 @@ import { firebaseConfig } from './firebase-config.js';
 import { deal, tally, winner, newRoomCode, defaultUndercoverCount, MIN_PLAYERS, BLANK_MIN_PLAYERS } from './game.js';
 import { CATEGORIES, WORD_PAIRS, pairKey } from './words.js';
 import { HINTS, GENERIC_HINTS } from './hints.js';
+import { FACES, partName, rollDice, onesWild, countFace, isValidBid, minRaise, botDecide, nextTurn } from './dice.js';
 
 // 網址加 ?demo=1 可強制使用本機示範模式（測試用，不碰正式資料庫）
 const forceDemo = new URLSearchParams(location.search).has('demo');
@@ -62,13 +63,13 @@ function enter(code) {
   ];
 }
 
-async function createProject(name) {
+async function createProject(name, type = 'ecn') {
   let code;
   for (let i = 0; i < 5; i++) { code = newRoomCode(); if (!(await store.getRoom(code))) break; }
-  await store.createRoom(code, {
-    host: state.uid, status: 'lobby', round: 0, voteId: 0, undercoverCount: 1,
-    lastOut: null, tie: [], result: null, log: [], createdAt: Date.now(),
-  });
+  const base = { host: state.uid, type, status: 'lobby', round: 0, result: null, log: [], createdAt: Date.now() };
+  await store.createRoom(code, type === 'dice'
+    ? { ...base, startDice: 5, wild: true, counts: {}, order: [], seq: 0, bid: null, bids: [], reveal: null }
+    : { ...base, voteId: 0, undercoverCount: 1, lastOut: null, tie: [] });
   await store.setPlayer(code, state.uid, { name, joinedAt: Date.now(), alive: true, vote: null, voteRound: 0 });
   enter(code);
 }
@@ -219,6 +220,7 @@ async function hostAutomation() {
 async function hostAutomationStep() {
   const r = state.room;
   if (!isHost() || !r) return;
+  if (r.type === 'dice') return diceAutomation();
   if (r.status === 'describe') {
     const tag = `${r.gameId}-${r.round}`;
     const sp = currentSpeaker(r);
@@ -464,6 +466,7 @@ function renderHome() {
       <table class="form"><tbody>
         <tr><th>使用者名稱：</th><td><input id="name" maxlength="20" autocomplete="off" value="${esc(loadLocal('name'))}" placeholder="例：王小明"></td></tr>
         <tr><th>專案料號：</th><td><input id="code" maxlength="8" autocomplete="off" placeholder="PRJ-XXXX" style="text-transform:uppercase"></td></tr>
+        <tr><th>新專案類型：</th><td><select id="ptype"><option value="ecn">Normal ECN（設計審查）</option><option value="dice">Inventory Audit（庫存盤點）</option></select></td></tr>
         <tr><th></th><td><button class="btn" id="open">開啟</button> <button class="btn" id="create">建立新專案</button></td></tr>
       </tbody></table>
     </section>
@@ -483,7 +486,7 @@ function renderHome() {
     saveLocal('name', n);
     return n;
   };
-  $('#create').onclick = () => { const n = getName(); if (n) guard(() => createProject(n)); };
+  $('#create').onclick = () => { const n = getName(); if (n) guard(() => createProject(n, $('#ptype').value)); };
   $('#open').onclick = () => {
     const n = getName(); if (!n) return;
     const c = codeEl.value.trim().toUpperCase().replace(/^PRJ-?/, '');
@@ -493,6 +496,7 @@ function renderHome() {
 }
 
 function renderProject() {
+  if (state.room.type === 'dice') return renderDice();
   const r = state.room, me = state.players.find((p) => p.uid === state.uid);
   const host = isHost();
   const myAlive = me && me.alive !== false;
@@ -707,6 +711,344 @@ function renderProject() {
   });
 }
 
+
+// ======================= 庫存盤點（吹牛骰子） =======================
+// 點數＝料號 P-01～P-06；骰子＝自己的保密庫存表；喊數量＝申報；抓＝發起稽核；少一顆＝配額 -1。
+// 主持人的瀏覽器負責擲骰（寫進每個人的 secrets）、處理申報、算稽核結果、操作機器人。
+const DICE_STATUS = { lobby: '草稿', bidding: '盤點中', reveal: '稽核結果', end: '已結案' };
+const pad3 = (n) => String(n).padStart(3, '0');
+const diceTotal = (r) => Object.values(r.counts || {}).reduce((a, b) => a + b, 0);
+const faceCounts = (dice) => FACES.map((f) => (dice || []).filter((d) => d === f).length);
+
+async function ensureDiceData() {
+  const r = state.room;
+  if (!state.hostData || !state.hostData.dice || state.hostData.gameId !== r.gameId || state.hostData.round !== r.round) {
+    const hd = await store.getHostData(state.code);
+    if (hd) state.hostData = hd;
+  }
+  return state.hostData || { dice: {} };
+}
+
+// 開新回合：替還有配額的人擲骰，寫進各自的保密資料
+async function diceNewRound(base, starter, extra = {}) {
+  const counts = extra.counts || base.counts || {};
+  const order = extra.order || base.order || [];
+  const gameId = extra.gameId || base.gameId;
+  const round = (base.round || 0) + 1;
+  const dice = {};
+  for (const u of order) {
+    dice[u] = (counts[u] || 0) > 0 ? rollDice(counts[u]) : [];
+    await store.setSecret(state.code, u, { dice: dice[u] });
+  }
+  state.hostData = { dice, gameId, round };
+  await store.setHostData(state.code, state.hostData);
+  await store.updateRoom(state.code, {
+    ...extra, status: 'bidding', round, turn: starter, bid: null, bids: [], onesCalled: false,
+    seq: (base.seq || 0) + 1, reveal: null, roundStartedAt: Date.now(),
+  });
+}
+
+async function diceStart() {
+  const r = state.room;
+  if (!isHost() || r.status !== 'lobby') return;
+  if (state.players.length < 2) return toast('至少要 2 位成員才能開始盤點');
+  const order = state.players.map((p) => p.uid);
+  const counts = Object.fromEntries(order.map((u) => [u, r.startDice || 5]));
+  for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false });
+  const gameId = (r.gameId || 0) + 1;
+  await diceNewRound({ ...r, round: 0 }, order[0], {
+    order, counts, gameId, result: null,
+    log: logLine(`盤點作業開始：${order.length} 位成員，每人配額 ${r.startDice || 5} 件${r.wild ? '，P-01 為萬用料號' : ''}`),
+  });
+}
+
+async function diceNext() {
+  const r = state.room;
+  if (!isHost() || r.status !== 'reveal' || !r.reveal) return;
+  const loser = r.reveal.loser;
+  const starter = (r.counts[loser] || 0) > 0 ? loser : nextTurn(r.order, r.counts, loser);
+  await diceNewRound(r, starter);
+}
+
+async function diceReset() {
+  const r = state.room;
+  if (!isHost()) return;
+  for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false });
+  await store.updateRoom(state.code, {
+    status: 'lobby', round: 0, counts: {}, order: [], turn: null, bid: null, bids: [], reveal: null, result: null,
+    log: logLine('專案重新開立，等待成員加入'),
+  });
+}
+
+// 主持人處理一個申報或稽核（真人送來的 action，或機器人的決定）
+async function diceApply(uid, a) {
+  const r = state.room;
+  if (r.status !== 'bidding' || r.turn !== uid || a.seq !== r.seq) return;
+  const total = diceTotal(r);
+  if (a.type === 'bid') {
+    if (!isValidBid(r.bid, a.qty, a.face, total)) return;
+    const name = nameOf(uid);
+    await store.updateRoom(state.code, {
+      bid: { qty: a.qty, face: a.face, by: uid, name },
+      bids: [...(r.bids || []), { name, qty: a.qty, face: a.face }],
+      onesCalled: !!r.onesCalled || a.face === 1,
+      turn: nextTurn(r.order, r.counts, uid),
+      seq: r.seq + 1,
+    });
+    return;
+  }
+  if (a.type !== 'challenge' || !r.bid) return;
+  const hd = await ensureDiceData();
+  const wildActive = onesWild(r.wild, r.onesCalled);
+  let actual = 0;
+  for (const u of r.order) actual += countFace(hd.dice[u] || [], r.bid.face, wildActive);
+  const loser = actual < r.bid.qty ? r.bid.by : uid;
+  const counts = { ...r.counts, [loser]: Math.max(0, (r.counts[loser] || 0) - 1) };
+  const inRound = r.order.filter((u) => (r.counts[u] || 0) > 0);
+  const reveal = {
+    bid: r.bid, challenger: uid, challengerName: nameOf(uid), actual, wildActive, loser, loserName: nameOf(loser),
+    rows: inRound.map((u) => ({ uid: u, name: nameOf(u), dice: hd.dice[u] || [] })),
+  };
+  const line = `R-${pad3(r.round)} ${nameOf(uid)} 發起稽核：申報 ${partName(r.bid.face)} 至少 ${r.bid.qty} 件，實際 ${actual} 件，${nameOf(loser)} 配額 -1`;
+  const alive = r.order.filter((u) => counts[u] > 0);
+  if (alive.length <= 1) {
+    const w = alive[0];
+    // 計分：勝出者 +3；所有參與者場次 +1
+    const scores = { ...(r.scores || {}) };
+    for (const u of r.order) {
+      const prev = scores[u] || { points: 0, wins: 0, games: 0 };
+      scores[u] = { name: nameOf(u), points: prev.points + (u === w ? 3 : 0), wins: prev.wins + (u === w ? 1 : 0), games: prev.games + 1 };
+    }
+    await store.updateRoom(state.code, {
+      status: 'end', counts, reveal, scores, seq: r.seq + 1, result: { winner: w, winnerName: nameOf(w) },
+      log: logLine(`${line}；盤點結案，${nameOf(w)} 勝出`),
+    });
+  } else {
+    await store.updateRoom(state.code, { status: 'reveal', counts, reveal, seq: r.seq + 1, log: logLine(line) });
+  }
+}
+
+async function diceBotAct(uid, seq) {
+  const r = state.room;
+  if (!isHost() || r.status !== 'bidding' || r.turn !== uid || r.seq !== seq) return;
+  const hd = await ensureDiceData();
+  const d = botDecide({ myDice: hd.dice[uid] || [], prev: r.bid, totalDice: diceTotal(r), wild: r.wild, onesCalled: r.onesCalled });
+  await diceApply(uid, { ...d, seq });
+}
+
+async function diceAutomation() {
+  const r = state.room;
+  if (r.status === 'bidding' && r.turn) {
+    const tag = `${r.gameId}-${r.seq}`;
+    const tp = state.players.find((p) => p.uid === r.turn);
+    if (tp && isBot(tp)) { scheduleBot(`dice-${tag}`, () => diceBotAct(tp.uid, r.seq)); return; }
+    const a = tp && tp.action;
+    if (a && a.seq === r.seq && state.diceApplied !== tag) {
+      state.diceApplied = tag;
+      await diceApply(tp.uid, a);
+    }
+    return;
+  }
+  if (r.status === 'reveal') {
+    // 稽核結果停留 8 秒讓大家看清楚，再自動進入下一回合（主持人也可以手動）
+    const tag = `dice-next-${r.gameId}-${r.round}`;
+    state.botTimers = state.botTimers || {};
+    if (!state.botTimers[tag]) state.botTimers[tag] = setTimeout(() => guardBot(diceNext), 8000);
+  }
+}
+
+// 玩家送出申報／稽核：寫進自己的 action，由主持人處理
+async function diceSubmit(type) {
+  const r = state.room;
+  if (r.status !== 'bidding' || r.turn !== state.uid) return;
+  if (type === 'challenge') {
+    if (!r.bid) return toast('目前還沒有人申報');
+    await store.setPlayer(state.code, state.uid, { action: { seq: r.seq, type: 'challenge' } });
+    return;
+  }
+  const qty = Number($('#bidQty').value), face = Number($('#bidFace').value);
+  if (!isValidBid(r.bid, qty, face, diceTotal(r))) {
+    return toast(r.bid ? '申報必須比目前大：數量更多，或同數量但料號編號更大' : `數量要在 1～${diceTotal(r)} 件之間`);
+  }
+  state.bidDraft = null;
+  await store.setPlayer(state.code, state.uid, { action: { seq: r.seq, type: 'bid', qty, face } });
+}
+
+function renderDice() {
+  const r = state.room, me = state.players.find((p) => p.uid === state.uid);
+  const host = isHost();
+  const total = diceTotal(r);
+  const wildActive = onesWild(r.wild, r.onesCalled);
+
+  const actions = [];
+  if (host && r.status === 'lobby') {
+    actions.push(['dstart', '開始盤點', state.players.length < 2]);
+    actions.push(['addbot', '新增機器人', state.players.filter(isBot).length >= MAX_BOTS]);
+    if (state.players.some(isBot)) actions.push(['rmbot', '移除機器人']);
+  }
+  if (host && r.status === 'reveal') actions.push(['dnext', '進入下一回合']);
+  if (host && r.status === 'end') actions.push(['dreset', '重新開立專案']);
+  actions.push(['invite', '複製邀請連結']);
+  actions.push(['leave', '關閉專案']);
+  const menu = `<span class="actmenu"><button class="btn sm" id="actbtn">動作 ▾</button>
+    <span class="menu" id="menu" hidden>${actions.map(([id, t, dis]) => `<button data-act="${id}" ${dis ? 'disabled' : ''}>${t}</button>`).join('')}</span></span>`;
+  const title = `${menu}${ICON.doc}<span class="obj-title">Inventory Audit - PRJ-${esc(state.code)}${r.round ? ` / R-${pad3(r.round)}` : ''}</span>
+    <span class="state">${DICE_STATUS[r.status] || r.status}</span>`;
+  let html = chrome(['產品', '庫存管理', `PRJ-${esc(state.code)}`], title,
+    [['詳細資訊', false], ['盤點計劃', false], ['流程', state.tab !== 'records', 'flow'], ['記錄', state.tab === 'records', 'records'],
+      ['庫存清單', false], ['稽核設定', false]]);
+  if (state.tab === 'records') { renderRecords(html); return; }
+  html += '<div class="sublinks"><a href="#sec-inv">我的庫存</a> | <a href="#sec-bids">申報紀錄</a> | <a href="#sec-members">盤點成員</a> | <a href="#sec-log">路由/處理記錄</a></div>';
+
+  if (!me && state.playersLoaded) {
+    html += `<div class="notice warn joinbar">您尚未加入此專案。
+      <input id="joinName" maxlength="20" placeholder="輸入您的名字" autocomplete="off" value="${esc(loadLocal('name'))}">
+      <button class="btn" id="joinBtn">加入專案</button>
+      <span class="muted">${r.status === 'lobby' ? '' : '盤點進行中，加入後列為候補，下一局參加。'}</span></div>`;
+  }
+
+  // ---- 狀態提示 ----
+  const bidText = (b) => `${partName(b.face)} 至少 ${b.qty} 件`;
+  if (r.status === 'lobby') {
+    html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 2 位）。${host ? '成員到齊後，請從「動作」選單開始盤點。' : '請等候管理員開始盤點。'}
+      ${host ? `<br>邀請連結：<a id="invitelink">${esc(inviteUrl())}</a>　<button class="btn xs" id="copyinvite">複製</button>` : ''}</div>`;
+    if (host) {
+      html += `<div class="notice settings">
+        <label>每人初始配額：<select id="startDice">${[3, 4, 5].map((n) => `<option value="${n}" ${n === (r.startDice || 5) ? 'selected' : ''}>${n} 件</option>`).join('')}</select></label>
+        <label>萬用料號 P-01：<select id="wild"><option value="1" ${r.wild ? 'selected' : ''}>啟用</option><option value="0" ${r.wild ? '' : 'selected'}>不啟用</option></select></label>
+        <span class="muted">P-01 可抵任何料號；有人申報 P-01 後，該回合失效</span></div>`;
+    }
+  }
+  if (r.status === 'bidding') {
+    const turnName = nameOf(r.turn);
+    const cur = r.bid ? `目前申報：<b>${bidText(r.bid)}</b>（${esc(r.bid.name)}）` : '本回合尚無申報';
+    const wildTip = r.wild ? (wildActive ? '　P-01 萬用中' : '　P-01 本回合已失效') : '';
+    if (r.turn === state.uid) {
+      const def = state.bidDraft || minRaise(r.bid, r.bid ? r.bid.face : 2);
+      html += `<div class="notice warn bidbar"><b>輪到您申報。</b>${cur}。全廠共 ${total} 件。${wildTip}<br>
+        <label>料號 <select id="bidFace">${FACES.map((f) => `<option value="${f}" ${f === def.face ? 'selected' : ''}>${partName(f)}</option>`).join('')}</select></label>
+        <label>至少 <input id="bidQty" type="number" min="1" max="${total}" value="${Math.min(def.qty, total)}"> 件</label>
+        <button class="btn" id="bidBtn">申報</button>
+        ${r.bid ? '<button class="btn" id="chalBtn">發起稽核</button>' : ''}</div>`;
+    } else {
+      html += `<div class="notice">R-${pad3(r.round)} 盤點中：等待 <b>${esc(turnName)}</b> 申報。${cur}。全廠共 ${total} 件。${wildTip}</div>`;
+    }
+  }
+  if ((r.status === 'reveal' || r.status === 'end') && r.reveal) {
+    const v = r.reveal;
+    const bidderLost = v.loser === v.bid.by;
+    html += `<div class="notice ${bidderLost ? 'warn' : 'ok'}"><b>稽核結果：</b>${esc(v.challengerName)} 稽核「${esc(v.bid.name)}：${bidText(v.bid)}」，
+      實際 <b>${v.actual}</b> 件${v.wildActive && v.bid.face !== 1 ? '（含萬用 P-01）' : ''}。
+      ${bidderLost ? '申報不實' : '申報屬實'}，<b>${esc(v.loserName)}</b> 配額 -1。
+      ${r.status === 'reveal' ? '<span class="muted">（數秒後自動進入下一回合）</span>' : ''}</div>`;
+    if (r.status === 'end' && r.result) {
+      html += `<div class="notice ok"><b>盤點結案：${esc(r.result.winnerName)} 勝出</b>（績效 +3）　<a data-tab="records">查看累計績效 ›</a></div>`;
+    }
+    const hl = (f) => f === v.bid.face || (v.wildActive && f === 1 && v.bid.face !== 1);
+    const rows = v.rows.map((x) => {
+      const fc = faceCounts(x.dice);
+      const hit = countFace(x.dice, v.bid.face, v.wildActive);
+      return `<tr><td class="cb"><input type="checkbox" tabindex="-1"></td><td>${ICON.user}${esc(x.name)}</td>
+        ${fc.map((n, i) => `<td class="${hl(i + 1) ? 'hit' : ''}">${n || ''}</td>`).join('')}<td><b>${hit}</b></td></tr>`;
+    }).join('');
+    html += section('稽核明細', '', v.rows.length, `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th>
+      <th>成員</th>${FACES.map((f) => `<th class="${hl(f) ? 'hit' : ''}">${partName(f)}</th>`).join('')}<th>計入 ${partName(v.bid.face)}</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`);
+  }
+
+  // ---- 我的庫存表 ----
+  const myDice = (state.secret && state.secret.dice) || [];
+  if (r.status === 'bidding' && myDice.length) {
+    const fc = faceCounts(myDice);
+    const cells = fc.map((n, i) => `<td class="${wildActive && i === 0 ? 'hit' : ''}">${state.revealed ? (n || '') : '●'}</td>`).join('');
+    html += `<div id="sec-inv">` + section('我的庫存表', '<button class="btn xs" id="peek">按住檢視</button>', myDice.length,
+      `<div class="grid-wrap"><table class="grid"><thead><tr><th>料號</th>${FACES.map((f) => `<th>${partName(f)}${f === 1 && wildActive ? '（萬用）' : ''}</th>`).join('')}<th>合計</th></tr></thead>
+        <tbody><tr><td>庫存數量</td>${cells}<td>${myDice.length}</td></tr></tbody></table></div>`) + '</div>';
+  }
+
+  // ---- 申報紀錄 ----
+  if (r.status !== 'lobby') {
+    const bids = (r.bids || []).map((b, i) => `<tr><td class="cb"><input type="checkbox" tabindex="-1"></td><td>${i + 1}</td><td>${esc(b.name)}</td><td>${bidText(b)}</td></tr>`).join('');
+    html += `<div id="sec-bids">` + section(`申報紀錄 R-${pad3(r.round)}`, '', (r.bids || []).length,
+      `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th><th style="width:4em">序號</th><th>申報人</th><th>申報內容</th></tr></thead>
+      <tbody>${bids || '<tr><td></td><td colspan="3" class="muted">本回合尚無申報</td></tr>'}</tbody></table></div>`) + '</div>';
+  }
+
+  // ---- 盤點成員 ----
+  const order = r.order && r.order.length ? r.order : state.players.map((p) => p.uid);
+  const known = new Set(order);
+  const list = order.map((u) => state.players.find((p) => p.uid === u) || { uid: u, name: nameOf(u) })
+    .concat(state.players.filter((p) => !known.has(p.uid)));
+  const memberRows = list.map((p) => {
+    const inGame = r.status !== 'lobby' && known.has(p.uid);
+    const cnt = r.status === 'lobby' ? (r.startDice || 5) : (r.counts || {})[p.uid] || 0;
+    let st = '待命';
+    if (r.status !== 'lobby') st = !inGame ? '候補（下一局）' : cnt === 0 ? '已停用' : r.turn === p.uid && r.status === 'bidding' ? '申報中' : '盤點中';
+    const mine = p.uid === state.uid;
+    const rm = host && r.status === 'lobby' && p.uid !== r.host ? `<button class="btn xs" data-remove="${esc(p.uid)}">移除</button>` : '';
+    return `<tr class="${inGame && cnt === 0 ? 'off' : ''} ${r.status === 'bidding' && r.turn === p.uid ? 'turn' : ''}"><td class="cb"><input type="checkbox" tabindex="-1"></td>
+      <td class="ic">${ICON.user}</td><td>${esc(p.name)}${p.uid === r.host ? '（管理員）' : ''}${p.uid.startsWith('bot-') ? '（系統帳號）' : ''}</td>
+      <td>${inGame || r.status === 'lobby' ? `${cnt} 件` : '—'}</td><td>${st}</td><td class="muted">${mine ? '本人' : rm}</td></tr>`;
+  }).join('');
+  html += `<div id="sec-members">` + section('盤點成員', '', list.length,
+    `<div class="grid-wrap"><table class="grid"><thead><tr><th class="cb"><input type="checkbox" tabindex="-1"></th><th class="ic"></th>
+      <th>成員</th><th>庫存配額</th><th>狀態</th><th>備註</th></tr></thead><tbody>${memberRows}</tbody></table></div>`) + '</div>';
+
+  // ---- 路由/處理記錄 ----
+  const log = (r.log || []).slice().reverse().map((l) => `<tr><td class="nowrap">${fmtTime(l.t)}</td><td>${esc(l.text)}</td></tr>`).join('');
+  html += `<div id="sec-log">` + section('路由/處理記錄', '', (r.log || []).length,
+    `<div class="grid-wrap"><table class="grid"><thead><tr><th style="width:13em">時間</th><th>內容</th></tr></thead>
+      <tbody>${log || '<tr><td colspan="2" class="muted">尚無紀錄</td></tr>'}</tbody></table></div>`) + '</div>';
+
+  $('#main').innerHTML = html;
+  bindShared();
+  const sd = $('#startDice');
+  if (sd) sd.onchange = () => guard(() => store.updateRoom(state.code, { startDice: Number(sd.value) }));
+  const wd = $('#wild');
+  if (wd) wd.onchange = () => guard(() => store.updateRoom(state.code, { wild: wd.value === '1' }));
+  const bf = $('#bidFace'), bq = $('#bidQty');
+  if (bf && bq) {
+    const keep = () => { state.bidDraft = { face: Number(bf.value), qty: Number(bq.value) }; };
+    bf.onchange = () => { const m = minRaise(r.bid, Number(bf.value)); if (Number(bq.value) < m.qty) bq.value = m.qty; keep(); };
+    bq.oninput = keep;
+    bq.onkeydown = (e) => { if (e.key === 'Enter') guard(() => diceSubmit('bid')); };
+    $('#bidBtn').onclick = () => guard(() => diceSubmit('bid'));
+  }
+  const cb = $('#chalBtn');
+  if (cb) cb.onclick = () => guard(() => diceSubmit('challenge'));
+}
+
+// 兩種專案共用的綁定：頁籤、收合、檢視、移除、加入、邀請、動作選單
+function bindShared() {
+  bindLocked();
+  bindTabs();
+  document.querySelectorAll('[data-collapse]').forEach((b) => {
+    b.onclick = () => { toggleSection(b.dataset.collapse); render(); };
+  });
+  const peek = $('#peek');
+  if (peek) peek.addEventListener('pointerdown', (e) => { e.preventDefault(); state.revealed = true; render(); });
+  document.querySelectorAll('[data-remove]').forEach((b) => {
+    b.onclick = () => {
+      const who = state.players.find((p) => p.uid === b.dataset.remove);
+      if (who && confirm(`確定要把「${who.name}」移出專案嗎？`)) guard(() => hostRemovePlayer(who.uid));
+    };
+  });
+  const joinBtn = $('#joinBtn');
+  if (joinBtn) {
+    const go = () => guard(() => joinFromLink($('#joinName').value));
+    joinBtn.onclick = go;
+    $('#joinName').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) go(); };
+  }
+  const ci = $('#copyinvite');
+  if (ci) ci.onclick = () => copyInvite();
+  const il = $('#invitelink');
+  if (il) il.onclick = () => copyInvite();
+  $('#actbtn').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
+  document.querySelectorAll('[data-act]').forEach((b) => {
+    b.onclick = () => { $('#menu').hidden = true; guard(ACTS[b.dataset.act]); };
+  });
+}
+
 // ---------------- 聊天室（討論區） ----------------
 function renderChat() {
   const box = $('#chat');
@@ -749,7 +1091,8 @@ $('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !
 $('#chat-toggle').onclick = () => { toggleSection('討論區'); renderChat(); };
 
 const ACTS = { invite: () => copyInvite(), deal: () => hostDeal(), startvote: () => hostStartVote(), reset: () => hostReset(),
-  addbot: () => hostAddBot(), rmbot: () => hostRemoveBot(), leave: async () => leave() };
+  addbot: () => hostAddBot(), rmbot: () => hostRemoveBot(), leave: async () => leave(),
+  dstart: () => diceStart(), dnext: () => diceNext(), dreset: () => diceReset() };
 
 // 記錄頁籤：累計績效（同一個專案連續玩的每一局）
 function renderRecords(head) {
