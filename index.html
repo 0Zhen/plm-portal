@@ -37,17 +37,23 @@
   #crumb span + span::before { content: " > "; color: #555; }
   #crumb { white-space: nowrap; }
 
-  .layout { display: grid; grid-template-columns: 34px 1fr; min-height: calc(100vh - 69px); }
-  .strip { background: var(--strip); color: #ddd; writing-mode: vertical-rl; text-align: center; padding-top: 10px; font-size: 12px; letter-spacing: .1em; }
+  .layout { display: grid; grid-template-columns: 34px auto minmax(0, 1fr); min-height: calc(100vh - 69px); }
+  /* 左側導覽器面板：討論區放這裡，點導覽器展開／收合 */
+  /* 每個區塊固定在自己的欄，面板收合時遊戲區才會撐滿 */
+  .strip { grid-column: 1; } #navpanel { grid-column: 2; } .content { grid-column: 3; }
+  #navpanel { width: 330px; border-right: 1px solid var(--line); background: #fafafa; padding: 8px 10px;
+    position: sticky; top: 0; height: calc(100vh - 69px); overflow: hidden; display: flex; flex-direction: column; }
+  #navpanel[hidden] { display: none; }
+  #navpanel #chat { margin: 0; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  #navpanel #chat-body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  #navpanel .chat-list-wrap { flex: 1; max-height: none; min-height: 0; }
+  .strip { background: var(--strip); color: #ddd; writing-mode: vertical-rl; text-align: center; padding-top: 10px; font-size: 12px; letter-spacing: .1em;
+    border: 0; font-family: inherit; cursor: pointer; display: flex; align-items: center; position: sticky; top: 0; height: calc(100vh - 69px); }
+  .strip:hover { background: #4a4a4a; }
+  .strip .badge { writing-mode: horizontal-tb; background: #e8851a; color: #fff; border-radius: 9px; font-size: 11px; padding: 0 5px; margin-top: 8px; letter-spacing: 0; }
   .strip i { display: inline-block; width: 18px; height: 18px; background: #e8851a; margin-bottom: 10px; }
   .content { padding: 8px 10px 40px; min-width: 0; }
   #main { min-width: 0; }
-  /* 寬螢幕：遊戲在左、討論區在右側固定欄，捲動時討論區留在畫面上 */
-  @media (min-width: 1100px) {
-    .content.has-chat { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 0 14px; align-items: start; }
-    .content.has-chat #chat { position: sticky; top: 8px; margin: 2px 0 0; }
-    .content.has-chat .chat-list-wrap { max-height: calc(100vh - 220px); min-height: 240px; }
-  }
 
   /* 物件標題與頁籤 */
   .title-row { display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; flex-wrap: wrap; }
@@ -149,7 +155,8 @@
   @media (max-width: 760px) {
     .env, .top-right select, .top-right input, #username { display: none; }
     .layout { grid-template-columns: 1fr; }
-    .strip { display: none; }
+    .strip, #navpanel { display: none; }
+    .content { grid-column: auto; }
     .crumbbar { padding-left: 10px; }
     .treefind { width: 110px; }
     .content { padding: 8px 8px 40px; }
@@ -169,7 +176,8 @@
 </header>
 <div class="crumbbar"><span class="home"></span><span id="crumb"></span></div>
 <div class="layout">
-  <aside class="strip"><i></i>導覽器</aside>
+  <button class="strip" id="navtoggle" type="button" title="展開／收合導覽器"><i></i>導覽器<span class="badge" id="navbadge" hidden></span></button>
+  <aside id="navpanel" hidden></aside>
   <main class="content"><div id="main">載入中…</div>
     <section class="sec" id="chat" hidden>
       <div class="sec-head"><button class="minus" id="chat-toggle" title="收合／展開">⊟</button><b>討論區</b><span class="count" id="chat-count"></span></div>

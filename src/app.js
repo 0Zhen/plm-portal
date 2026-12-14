@@ -462,6 +462,7 @@ function toast(msg) {
 function render() {
   $('#mode-badge').hidden = store.mode !== 'local';
   renderChat();
+  renderNav();
   if (!state.code) return renderHome();
   if (!state.room) { $('#main').innerHTML = '<div class="card">載入中…</div>'; return; }
   renderProject();
@@ -1529,12 +1530,39 @@ setInterval(() => {
   el.textContent = `剩 ${left} 秒`;
 }, 1000);
 
+// ---------------- 左側導覽器（放討論區，可收合） ----------------
+// 寬螢幕：討論區搬進左側面板；手機：留在頁面最下面（手機沒有導覽器）
+const wideMQ = matchMedia('(min-width: 761px)');
+state.navOpen = loadLocal('navOpen') !== '0'; // 預設展開
+state.chatSeen = 0;
+function placeChat() {
+  const chat = $('#chat'), panel = $('#navpanel'), content = document.querySelector('.content');
+  if (wideMQ.matches) { if (chat.parentElement !== panel) panel.appendChild(chat); }
+  else if (chat.parentElement !== content) content.appendChild(chat);
+}
+function renderNav() {
+  const inProject = !!(state.code && state.room);
+  const open = state.navOpen && inProject;
+  $('#navpanel').hidden = !open;
+  if (open) state.chatSeen = state.chat.length;
+  const unread = inProject && !state.navOpen ? Math.max(0, state.chat.length - state.chatSeen) : 0;
+  $('#navbadge').hidden = !unread;
+  $('#navbadge').textContent = unread > 99 ? '99+' : String(unread);
+}
+$('#navtoggle').onclick = () => {
+  if (!(state.code && state.room)) return toast('開啟專案後可在導覽器查看討論區');
+  state.navOpen = !state.navOpen;
+  saveLocal('navOpen', state.navOpen ? '1' : '0');
+  renderNav();
+};
+wideMQ.addEventListener('change', placeChat);
+placeChat();
+
 // ---------------- 聊天室（討論區） ----------------
 function renderChat() {
   const box = $('#chat');
   const show = !!(state.code && state.room);
   box.hidden = !show;
-  document.querySelector('.content').classList.toggle('has-chat', show);
   if (!show) return;
   const closed = !!state.collapsed['討論區'];
   $('#chat-toggle').textContent = closed ? '⊞' : '⊟';
@@ -1550,6 +1578,7 @@ function renderChat() {
   if (nearBottom || state.chatJustSent) { scroller.scrollTop = scroller.scrollHeight; state.chatJustSent = false; }
   const input = $('#chat-input');
   input.placeholder = '輸入留言，按 Enter 發表';
+  renderNav();
 }
 
 async function sendChat() {
