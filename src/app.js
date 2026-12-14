@@ -126,6 +126,46 @@ async function joinFromLink(name) {
   await joinRoom(state.code, state.room, n);
 }
 
+// ---------------- 只剩機器人時自動重新開始 ----------------
+const PLAYING = { ecn: ['describe', 'vote'], dice: ['bidding', 'reveal'], poker: ['betting', 'showdown'] };
+const RESTART_DELAY = 5000;
+// 遊戲進行中，還沒出局的真人數
+function humansLeft(r) {
+  const humans = state.players.filter((p) => !p.uid.startsWith('bot-'));
+  if (r.type === 'poker') return humans.filter((p) => ((r.stacks || {})[p.uid] || 0) > 0).length;
+  if (r.type === 'dice') return humans.filter((p) => ((r.counts || {})[p.uid] || 0) > 0).length;
+  return humans.filter((p) => p.alive !== false && !p.pending).length;
+}
+const botsOnly = (r) => !!r && (PLAYING[r.type || 'ecn'] || []).includes(r.status)
+  && state.players.some((p) => p.uid.startsWith('bot-')) && humansLeft(r) === 0;
+function botsOnlyNotice(r) {
+  return botsOnly(r) ? '<div class="notice warn">真人成員都已出局，只剩系統帳號。5 秒後自動重新開始新的一局（本局不計分）。</div>' : '';
+}
+// 主持人：偵測到就排程重新開始；回傳 true 代表這次不用再做其他自動化
+function autoRestartIfBotsOnly() {
+  const r = state.room;
+  if (!botsOnly(r)) return false;
+  state.botTimers = state.botTimers || {};
+  const tag = `restart-${r.type}-${r.gameId}`;
+  if (state.botTimers[tag]) return true;
+  state.botTimers[tag] = setTimeout(() => guardBot(async () => {
+    if (!botsOnly(state.room)) return;
+    const type = state.room.type || 'ecn';
+    const msg = '真人成員都已出局，只剩系統帳號，自動重新開始';
+    if (type === 'poker') await pokerReset(msg);
+    else if (type === 'dice') await diceReset(msg);
+    else await hostReset(msg);
+    // 等房間狀態回到草稿後再開新局
+    setTimeout(() => guardBot(async () => {
+      if (state.room.status !== 'lobby') return;
+      if (type === 'poker') await pokerStart();
+      else if (type === 'dice') await diceStart();
+      else await hostDeal();
+    }), 1500);
+  }), RESTART_DELAY);
+  return true;
+}
+
 // ---------------- 主持人動作 ----------------
 const isHost = () => state.room && state.room.host === state.uid;
 const alivePlayers = () => state.players.filter((p) => p.alive !== false);
@@ -224,6 +264,7 @@ async function hostAutomation() {
 async function hostAutomationStep() {
   const r = state.room;
   if (!isHost() || !r) return;
+  if (autoRestartIfBotsOnly()) return;
   if (r.type === 'dice') return diceAutomation();
   if (r.type === 'poker') return pokerAutomation();
   if (r.status === 'describe') {
@@ -397,11 +438,11 @@ async function hostRemovePlayer(uid) {
   await store.deletePlayer(state.code, uid);
 }
 
-async function hostReset() {
+async function hostReset(msg = '專案重新開立，等待成員加入') {
   for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false, vote: null, voteRound: 0 });
   await store.updateRoom(state.code, {
     status: 'lobby', round: 0, lastOut: null, tie: [], result: null,
-    log: logLine('專案重新開立，等待成員加入'),
+    log: logLine(msg),
   });
 }
 
@@ -530,6 +571,7 @@ function renderProject() {
   html += '<div class="sublinks"><a href="#sec-members">成員</a> | <a href="#sec-tasks">變更流程任務</a> | <a href="#sec-log">路由/處理記錄</a></div>';
 
   // 通知列
+  html += botsOnlyNotice(r);
   if (!me && state.playersLoaded) {
     html += `<div class="notice warn joinbar">您尚未加入此專案。
       <input id="joinName" maxlength="20" placeholder="輸入您的名字" autocomplete="off" value="${esc(loadLocal('name'))}">
@@ -776,13 +818,13 @@ async function diceNext() {
   await diceNewRound(r, starter);
 }
 
-async function diceReset() {
+async function diceReset(msg = '專案重新開立，等待成員加入') {
   const r = state.room;
   if (!isHost()) return;
   for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false });
   await store.updateRoom(state.code, {
     status: 'lobby', round: 0, counts: {}, order: [], turn: null, bid: null, bids: [], reveal: null, result: null,
-    log: logLine('專案重新開立，等待成員加入'),
+    log: logLine(msg),
   });
 }
 
@@ -914,6 +956,7 @@ function renderDice() {
   }
 
   // ---- 狀態提示 ----
+  html += botsOnlyNotice(r);
   const bidText = (b) => `${partName(b.face)} 至少 ${b.qty} 件`;
   if (r.status === 'lobby') {
     html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 2 位）。${host ? '成員到齊後，請從「動作」選單開始盤點。' : '請等候管理員開始盤點。'}
@@ -1268,12 +1311,12 @@ async function pokerNextHand() {
   await pokerNewHand(r);
 }
 
-async function pokerReset() {
+async function pokerReset(msg = '專案重新開立，等待成員加入') {
   if (!isHost()) return;
   for (const p of state.players) await store.setPlayer(state.code, p.uid, { alive: true, pending: false });
   await store.updateRoom(state.code, {
     status: 'lobby', round: 0, order: [], stacks: {}, inHand: [], bets: {}, contrib: {}, folded: {}, allin: {}, acted: {},
-    board: [], turn: null, showdown: null, result: null, handLog: [], log: logLine('專案重新開立，等待成員加入'),
+    board: [], turn: null, showdown: null, result: null, handLog: [], log: logLine(msg),
   });
 }
 
@@ -1367,6 +1410,7 @@ function renderPoker() {
       <span class="muted">${r.status === 'lobby' ? '' : '進行中，加入後列為候補，下一局參加。'}</span></div>`;
   }
   const pot = sumVals(r.contrib);
+  html += botsOnlyNotice(r);
   if (r.status === 'lobby') {
     html += `<div class="notice">專案草稿中，目前 ${state.players.length} 位成員（至少 2 位）。${host ? '成員到齊後，請從「動作」選單開始。' : '請等候管理員開始。'}
       ${host ? `<br>邀請連結：<a id="invitelink">${esc(inviteUrl())}</a>　<button class="btn xs" id="copyinvite">複製</button>` : ''}</div>`;
