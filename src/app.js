@@ -1410,15 +1410,18 @@ function renderPoker() {
   // 公共牌與我的手牌
   if (r.status !== 'lobby') {
     const board = r.board || [];
-    const slots = Array.from({ length: 5 }, (_, i) => (board[i] !== undefined ? cardHtml(board[i]) : '<span class="card empty">—</span>')).join(' ');
+    // 公共牌也要按住「檢視」才顯示；已發出但遮住的顯示 ●，還沒發的顯示 —
+    const slots = Array.from({ length: 5 }, (_, i) => (board[i] === undefined ? '<span class="card empty">—</span>'
+      : state.revealed ? cardHtml(board[i]) : '<span class="card empty">●</span>')).join(' ');
     const hole = (state.secret && state.secret.hole) || [];
     let myRow = '';
     if (hole.length && r.status === 'betting' && inHandOf(r).includes(state.uid)) {
       const shown = state.revealed ? hole.map(cardHtml).join(' ') : '<span class="card empty">●</span> <span class="card empty">●</span>';
       const best = state.revealed && board.length >= 3 ? `　目前牌型：<b>${HAND_NAMES[evaluate([...hole, ...board])[0]]}</b>` : '';
-      myRow = `<tr><td>我的手牌</td><td>${shown} <button class="btn xs" id="peek">按住檢視</button>${best}${(r.folded || {})[state.uid] ? '　<span class="muted">（已棄牌）</span>' : ''}</td></tr>`;
+      myRow = `<tr><td>我的手牌</td><td>${shown}${best}${(r.folded || {})[state.uid] ? '　<span class="muted">（已棄牌）</span>' : ''}</td></tr>`;
     }
-    html += `<div id="sec-board">` + section('公共牌', '', board.length, `<div class="grid-wrap"><table class="grid"><tbody>
+    const peekBtn = board.length || myRow ? '<button class="btn xs" id="peek">按住檢視</button>' : '';
+    html += `<div id="sec-board">` + section('公共牌', peekBtn, board.length, `<div class="grid-wrap"><table class="grid"><tbody>
       <tr><td style="width:7em">公共牌</td><td>${slots}</td></tr>${myRow}
       <tr><td>底池</td><td><b>${pot}</b>${r.status === 'betting' ? `　目前下注額 ${r.currentBet}` : ''}</td></tr></tbody></table></div>`) + '</div>';
   }
