@@ -40,18 +40,45 @@
   .layout { display: grid; grid-template-columns: 34px auto minmax(0, 1fr); min-height: calc(100vh - 69px); }
   /* 左側導覽器面板：討論區放這裡，點導覽器展開／收合 */
   /* 每個區塊固定在自己的欄，面板收合時遊戲區才會撐滿 */
-  .strip { grid-column: 1; } #navpanel { grid-column: 2; } .content { grid-column: 3; }
-  #navpanel { width: 330px; border-right: 1px solid var(--line); background: #fafafa; padding: 8px 10px;
-    position: sticky; top: 0; height: calc(100vh - 69px); overflow: hidden; display: flex; flex-direction: column; }
+  /* 導覽器：仿企業 PLM 的左側導覽器。收合＝只有窄條；展開＝面板在左、窄條在面板右側 */
+  :root { --nav: #3c4646; --nav-green: #5aa832; }
+  #navpanel { grid-column: 1; } .strip { grid-column: 2; } .content { grid-column: 3; }
+  .layout { grid-template-columns: auto 34px minmax(0, 1fr); }
+  .strip { background: var(--nav); color: #fff; border: 0; border-right: 3px solid var(--nav-green); padding: 6px 0 10px; cursor: pointer;
+    position: sticky; top: 0; height: calc(100vh - 69px); display: flex; flex-direction: column; align-items: center; gap: 10px; font-family: inherit; }
+  .strip:hover { background: #4a5656; }
+  .nav-arrow { width: 18px; height: 18px; background: #f39c12; border: 1px solid #fff; position: relative; flex: none; }
+  .nav-arrow::after { content: ""; position: absolute; top: 4px; left: 5px; border: 4px solid transparent; border-left: 6px solid #fff; border-right: 0; }
+  .strip.open .nav-arrow::after { left: 4px; border-left: 0; border-right: 6px solid #fff; border-width: 4px 6px 4px 0; }
+  .nav-pin { width: 12px; height: 12px; border-radius: 50%; background: radial-gradient(circle at 40% 40%, #ffd27a, #e0a020); position: relative; flex: none; }
+  .nav-pin::after { content: ""; position: absolute; left: 9px; top: 9px; width: 6px; height: 2px; background: #ddd; transform: rotate(45deg); }
+  .nav-text, .nav-bottom { writing-mode: vertical-rl; text-orientation: sideways; font-weight: 700; font-size: 13px; letter-spacing: .03em; white-space: nowrap; }
+  .nav-text u { text-decoration: underline; }
+  .nav-bottom { margin-top: auto; }
+  .strip .badge { background: #f39c12; color: #fff; border-radius: 9px; font-size: 11px; padding: 0 5px; }
+  #navpanel { width: 360px; background: var(--nav); padding: 8px 0 8px 8px; position: sticky; top: 0; height: calc(100vh - 69px);
+    display: flex; flex-direction: column; box-sizing: border-box; }
   #navpanel[hidden] { display: none; }
-  #navpanel #chat { margin: 0; display: flex; flex-direction: column; min-height: 0; flex: 1; }
-  #navpanel #chat-body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-  #navpanel .chat-list-wrap { flex: 1; max-height: none; min-height: 0; }
-  .strip { background: var(--strip); color: #ddd; writing-mode: vertical-rl; text-align: center; padding-top: 10px; font-size: 12px; letter-spacing: .1em;
-    border: 0; font-family: inherit; cursor: pointer; display: flex; align-items: center; position: sticky; top: 0; height: calc(100vh - 69px); }
-  .strip:hover { background: #4a4a4a; }
-  .strip .badge { writing-mode: horizontal-tb; background: #e8851a; color: #fff; border-radius: 9px; font-size: 11px; padding: 0 5px; margin-top: 8px; letter-spacing: 0; }
-  .strip i { display: inline-block; width: 18px; height: 18px; background: #e8851a; margin-bottom: 10px; }
+  .nav-tabs { display: flex; align-items: flex-end; gap: 2px; }
+  .nav-tab { padding: 4px 10px; font-weight: 700; color: #fff; background: var(--nav-green); border: 1px solid #fff; border-bottom: 0; cursor: pointer; }
+  .nav-tab.on { background: #fff; color: #222; }
+  .nav-tab u { text-decoration: underline; }
+  .nav-home { margin-left: auto; margin-right: 6px; width: 14px; height: 14px; align-self: center;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1.5L1 8h2v6h4v-4h2v4h4V8h2z' fill='%23f39c12'/%3E%3C/svg%3E") center/contain no-repeat; }
+  .nav-body { flex: 1; min-height: 0; background: #fff; display: flex; flex-direction: column; padding: 8px 10px 10px; }
+  .nav-links { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 2px solid #bbb; font-weight: 700; }
+  .nav-links a { color: #1a3f6b; }
+  .nav-links .sep { width: 1px; height: 14px; background: #999; }
+  .nav-links .tb-help { margin-left: auto; }
+  #navchat { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid #ccc; border-top: 0; padding: 10px 12px; }
+  #navchat #chat { margin: 0; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  #navchat #chat-body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  #navchat .toolbar { display: none; }
+  #navchat #chat-body[hidden] { display: flex !important; }
+  #navchat .sec-head { border-bottom: 1px solid #aaa; padding-bottom: 4px; margin-bottom: 8px; }
+  #navchat .sec-head .minus { display: none; }
+  #navchat .chat-list-wrap { flex: 1; max-height: none; min-height: 0; border: 0; }
+  #navchat .chat-input { border: 0; padding: 8px 0 0; background: none; }
   .content { padding: 8px 10px 40px; min-width: 0; }
   #main { min-width: 0; }
 
@@ -156,6 +183,7 @@
     .env, .top-right select, .top-right input, #username { display: none; }
     .layout { grid-template-columns: 1fr; }
     .strip, #navpanel { display: none; }
+    .layout { grid-template-columns: 1fr; }
     .content { grid-column: auto; }
     .crumbbar { padding-left: 10px; }
     .treefind { width: 110px; }
@@ -176,11 +204,22 @@
 </header>
 <div class="crumbbar"><span class="home"></span><span id="crumb"></span></div>
 <div class="layout">
-  <button class="strip" id="navtoggle" type="button" title="展開／收合導覽器"><i></i>導覽器<span class="badge" id="navbadge" hidden></span></button>
-  <aside id="navpanel" hidden></aside>
+  <aside id="navpanel" hidden>
+    <div class="nav-tabs"><span class="nav-tab on">討論(<u>M</u>)</span><span class="nav-tab" data-navlocked>瀏覽(<u>W</u>)</span><span class="nav-home"></span></div>
+    <div class="nav-body">
+      <div class="nav-links"><a>討論記錄</a><span class="sep"></span><a data-navlocked>進階搜尋</a><span class="sep"></span><a data-navlocked>分類總管</a><span class="tb-help">?</span></div>
+      <div id="navchat"></div>
+    </div>
+  </aside>
+  <button class="strip" id="navtoggle" type="button" title="展開／收合導覽器">
+    <span class="nav-arrow"></span><span class="nav-pin"></span>
+    <span class="nav-text">討論(<u>M</u>) | 瀏覽(<u>W</u>)</span>
+    <span class="badge" id="navbadge" hidden></span>
+    <span class="nav-bottom">導覽器</span>
+  </button>
   <main class="content"><div id="main">載入中…</div>
     <section class="sec" id="chat" hidden>
-      <div class="sec-head"><button class="minus" id="chat-toggle" title="收合／展開">⊟</button><b>討論區</b><span class="count" id="chat-count"></span></div>
+      <div class="sec-head"><button class="minus" id="chat-toggle" title="收合／展開">⊟</button><b>討論記錄</b><span class="count" id="chat-count"></span></div>
       <div id="chat-body">
         <div class="toolbar"><span class="tb"></span><span class="tb"></span><span class="tb-sep"></span><span class="tb-menu">動作 ▾</span></div>
         <div class="chat-list-wrap" id="chat-scroll"><table class="grid"><thead><tr><th style="width:4em">時間</th><th style="width:7em">發言者</th><th>內容</th></tr></thead><tbody id="chat-list"></tbody></table></div>

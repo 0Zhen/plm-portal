@@ -1536,7 +1536,7 @@ const wideMQ = matchMedia('(min-width: 761px)');
 state.navOpen = loadLocal('navOpen') !== '0'; // 預設展開
 state.chatSeen = 0;
 function placeChat() {
-  const chat = $('#chat'), panel = $('#navpanel'), content = document.querySelector('.content');
+  const chat = $('#chat'), panel = $('#navchat'), content = document.querySelector('.content');
   if (wideMQ.matches) { if (chat.parentElement !== panel) panel.appendChild(chat); }
   else if (chat.parentElement !== content) content.appendChild(chat);
 }
@@ -1544,6 +1544,7 @@ function renderNav() {
   const inProject = !!(state.code && state.room);
   const open = state.navOpen && inProject;
   $('#navpanel').hidden = !open;
+  $('#navtoggle').classList.toggle('open', open);
   if (open) state.chatSeen = state.chat.length;
   const unread = inProject && !state.navOpen ? Math.max(0, state.chat.length - state.chatSeen) : 0;
   $('#navbadge').hidden = !unread;
@@ -1556,6 +1557,9 @@ $('#navtoggle').onclick = () => {
   renderNav();
 };
 wideMQ.addEventListener('change', placeChat);
+document.querySelectorAll('[data-navlocked]').forEach((el) => {
+  el.onclick = () => toast('您沒有此模組的存取權限，請洽系統管理員。');
+});
 placeChat();
 
 // ---------------- 聊天室（討論區） ----------------
